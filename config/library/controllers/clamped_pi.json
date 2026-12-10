@@ -1,0 +1,14 @@
+{
+  "id": "ClampedPI",
+  "in": {"error": "f32"},
+  "out": {"command": "f32"},
+  "nodes": [
+    {"id": "pid", "type": "PID_Basic", "params": {"kp": 0.65, "ki": 0.12, "i_limit": 2.0}},
+    {"id": "limit", "type": "Clamp", "params": {"limit": 1.0}}
+  ],
+  "links": [
+    {"from": "in.error", "to": "pid.in"},
+    {"from": "pid.out", "to": "limit.in"},
+    {"from": "limit.out", "to": "out.command"}
+  ]
+}

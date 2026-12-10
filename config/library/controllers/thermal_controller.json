@@ -1,0 +1,16 @@
+{
+  "id": "ThermalController",
+  "domain": "control_10hz",
+  "in": {"target": "f32", "measurement": "f32"},
+  "out": {"heater": "f32"},
+  "nodes": [
+    {"id": "error", "type": "Subtractor"},
+    {"id": "loop", "type": "ClampedPI"}
+  ],
+  "links": [
+    {"from": "in.target", "to": "error.in1"},
+    {"from": "in.measurement", "to": "error.in2"},
+    {"from": "error.out", "to": "loop.error"},
+    {"from": "loop.command", "to": "out.heater"}
+  ]
+}

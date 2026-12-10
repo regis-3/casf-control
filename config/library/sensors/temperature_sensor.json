@@ -1,0 +1,13 @@
+{
+  "id": "TemperatureSensor",
+  "domain": "sensor_25hz",
+  "in": {"temperature": "f32"},
+  "out": {"measured": "f32"},
+  "nodes": [
+    {"id": "sample", "type": "UnitDelay", "state_init": {"prev": 22.0}}
+  ],
+  "links": [
+    {"from": "in.temperature", "to": "sample.in"},
+    {"from": "sample.out", "to": "out.measured"}
+  ]
+}

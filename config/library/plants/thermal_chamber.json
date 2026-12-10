@@ -1,0 +1,25 @@
+{
+  "id": "ThermalChamber",
+  "domain": "plant_50hz",
+  "in": {"heater": "f32", "ambient": "f32"},
+  "out": {"temperature": "f32"},
+  "nodes": [
+    {"id": "held_temperature", "type": "UnitDelay", "state_init": {"prev": 22.0}},
+    {"id": "ambient_delta", "type": "Subtractor"},
+    {"id": "heat", "type": "Gain", "params": {"k": 2.4}},
+    {"id": "loss", "type": "Gain", "params": {"k": 0.15}},
+    {"id": "net_heat", "type": "Subtractor"},
+    {"id": "temperature_state", "type": "Integrator", "state_init": {"val": 22.0}}
+  ],
+  "links": [
+    {"from": "held_temperature.out", "to": "ambient_delta.in1"},
+    {"from": "in.ambient", "to": "ambient_delta.in2"},
+    {"from": "ambient_delta.out", "to": "loss.in"},
+    {"from": "in.heater", "to": "heat.in"},
+    {"from": "heat.out", "to": "net_heat.in1"},
+    {"from": "loss.out", "to": "net_heat.in2"},
+    {"from": "net_heat.out", "to": "temperature_state.in"},
+    {"from": "temperature_state.out", "to": "held_temperature.in"},
+    {"from": "temperature_state.out", "to": "out.temperature"}
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "id": "ThermalSil",
+  "domains": {
+    "command_irq": {"mode": "event", "dt": 0.0, "max_dt": 0.1},
+    "control_10hz": {"mode": "periodic", "dt": 0.1, "max_dt": 0.2},
+    "sensor_25hz": {"mode": "periodic", "dt": 0.04, "max_dt": 0.08},
+    "plant_50hz": {"mode": "periodic", "dt": 0.02, "max_dt": 0.04}
+  },
+  "in": {"setpoint": "f32", "ambient": "f32"},
+  "out": {"temperature": "f32", "measured": "f32", "heater": "f32", "target": "f32"},
+  "nodes": [
+    {"id": "command", "type": "Gain", "domain": "command_irq", "unit": "sil_environment", "params": {"k": 1.0}},
+    {"id": "controller", "type": "ThermalController", "unit": "controller_mcu", "params": {"loop.pid.kp": 0.9}},
+    {"id": "sensor", "type": "TemperatureSensor", "unit": "sil_environment"},
+    {"id": "plant", "type": "ThermalChamber", "unit": "sil_environment"}
+  ],
+  "links": [
+    {"from": "in.setpoint", "to": "command.in"},
+    {"from": "command.out", "to": "controller.target", "cdc": {"type": "zoh", "init": 22.0}},
+    {"from": "sensor.measured", "to": "controller.measurement", "cdc": {"type": "zoh", "init": 22.0}},
+    {"from": "controller.heater", "to": "plant.heater", "cdc": {"type": "unit_delay", "init": 0.0}},
+    {"from": "in.ambient", "to": "plant.ambient"},
+    {"from": "plant.temperature", "to": "sensor.temperature", "cdc": {"type": "zoh", "init": 22.0}},
+    {"from": "plant.temperature", "to": "out.temperature"},
+    {"from": "sensor.measured", "to": "out.measured"},
+    {"from": "controller.heater", "to": "out.heater"},
+    {"from": "command.out", "to": "out.target"}
+  ]
+}
