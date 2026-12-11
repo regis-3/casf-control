@@ -1,6 +1,6 @@
 # `control_model` — Domain, Project Overview, Requirements, Risks & Execution Trade-offs
 
-The current execution rules, CDC timing examples, and snapshot format are documented in the [Ukrainian manual](manual.ua.md).
+The current execution rules, CDC timing examples, and snapshot format are documented in the [Ukrainian manual](manual/ua/manual.ua.md).
 
 ## 1. Domain & Problem Space
 
@@ -20,7 +20,9 @@ Unlike general-purpose task DAGs or visual "Blueprint" scripting graphs, control
 
 `control_model` is a lightweight, environment-agnostic functional control-system core library. It separates **what the system computes** (hierarchical nodes, inherited/overridden parameters, states, domains, Cross-Domain Crossing channels, and explicit system boundaries) from **how and where it runs** (direct Python execution, flat-pool table execution, external runtime/supervision, or C code export for embedded targets).
 
-`CASF` names the broader project. This component and its API are named `control_model`; the [manual](manual.ua.md) maps its model, compiler, execution, and simulation directories.
+The component's goal is a **working tool for creating, validating, simulating, and exporting models**, not integration of one historical application. STM32 is one possible target environment. `outdated/` is a source of ideas, schemas, and test cases; migrating it wholesale is not a requirement.
+
+`CASF` names the broader project. This component and its API are named `control_model`; the [manual](manual/ua/manual.ua.md) maps its model, compiler, execution, and simulation directories.
 
 ## 3. Requirements
 

@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "ThermalChamber",
   "domain": "plant_50hz",
   "in": {"heater": "f32", "ambient": "f32"},

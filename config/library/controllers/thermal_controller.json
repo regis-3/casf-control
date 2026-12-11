@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "ThermalController",
   "domain": "control_10hz",
   "in": {"target": "f32", "measurement": "f32"},

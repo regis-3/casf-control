@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "ThermalSil",
   "domains": {
     "command_irq": {"mode": "event", "dt": 0.0, "max_dt": 0.1},

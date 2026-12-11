@@ -70,7 +70,6 @@ class Node:
     outputs: Dict[str, str] = field(default_factory=dict)
     children: List[Node] = field(default_factory=list)
     links: List[Link] = field(default_factory=list)
-    execution_table: List[Any] = field(default_factory=list)
 
     @property
     def nodes(self) -> List[Node]:
@@ -101,7 +100,6 @@ class Node:
             outputs=dict(raw.get("out", ports.get("out", {}))),
             children=[Node.from_dict(n) for n in raw_nodes],
             links=[Link.from_dict(l) for l in raw.get("links", [])],
-            execution_table=list(raw.get("execution_table", [])),
         )
 
 
@@ -126,7 +124,6 @@ class BlockSchema(Node):
             outputs=base.outputs,
             children=base.children,
             links=base.links,
-            execution_table=base.execution_table,
             domains={k: Domain.from_dict(k, v) for k, v in raw_domains.items()},
         )
 

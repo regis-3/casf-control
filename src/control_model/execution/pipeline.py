@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from .cdc import CdcChannel, FifoChannel, PulseChannel, UnitDelayChannel, ZohChannel, create_cdc
 from .flat_executor import execute_flat_domain
 from ..model.schema import Domain
+from ..model.parameters import finite_f32, validate_operator_config
 
 PoolStepFn = Callable[[float, List[float], List[int], List[int], List[int], List[int]], None]
 
@@ -106,6 +107,21 @@ class CompiledCdcLink:
 
 
 @dataclass(frozen=True)
+class BoundaryCdcLink:
+    """CDC transport that a sliced plan requires its external adapter to provide."""
+
+    direction: str
+    port: str
+    source: str
+    destination: str
+    producer_domain: str
+    consumer_domain: str
+    mode: str
+    init: float
+    capacity: int = 0
+
+
+@dataclass(frozen=True)
 class CompiledPlan:
     """Immutable topology, operator table, initial values, and CDC descriptions."""
 
@@ -120,6 +136,7 @@ class CompiledPlan:
     indices: Mapping[str, CompiledIndex]
     top_out_ports: Mapping[str, int]
     cdc_links: Tuple[CompiledCdcLink, ...]
+    boundary_cdc: Tuple[BoundaryCdcLink, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("slot_names", "cfg_slot_names", "state_slot_names", "init_values", "top_out_ports"):
@@ -127,6 +144,7 @@ class CompiledPlan:
         object.__setattr__(self, "table", tuple(self.table))
         object.__setattr__(self, "indices", MappingProxyType(dict(self.indices)))
         object.__setattr__(self, "cdc_links", tuple(self.cdc_links))
+        object.__setattr__(self, "boundary_cdc", tuple(self.boundary_cdc))
 
     @classmethod
     def build(
@@ -135,12 +153,13 @@ class CompiledPlan:
         state_slot_names: Mapping[str, int], init_values: Mapping[int, float],
         table: List[ExecutableRow], indices: Mapping[str, Index],
         top_out_ports: Mapping[str, int], cdc_links: List[CdcLink],
+        boundary_cdc: Tuple[BoundaryCdcLink, ...] = (),
     ) -> CompiledPlan:
         return cls(
             schema_id, unit, pool_size,
             slot_names, cfg_slot_names, state_slot_names, init_values,
             tuple(table), {name: CompiledIndex.freeze(index) for name, index in indices.items()},
-            top_out_ports, tuple(CompiledCdcLink.freeze(link) for link in cdc_links),
+            top_out_ports, tuple(CompiledCdcLink.freeze(link) for link in cdc_links), boundary_cdc,
         )
 
     def resolve_slot(self, signal_path: str) -> int:
@@ -241,6 +260,7 @@ class Pipeline:
 
     def export_c(self, directory: str | Path, symbol: str = "generated_model") -> Tuple[Path, Path]:
         from ..compiler.c_exporter import export_pipeline_c
+
         return export_pipeline_c(self.plan, directory, symbol)
 
     def reset(self) -> None:
@@ -261,20 +281,46 @@ class Pipeline:
         channels = snapshot["channels"]
         if len(pool) != len(self.state.pool) or len(channels) != len(self.state.channels):
             raise ValueError("Snapshot pool or channel count mismatch")
-        self.state.pool[:] = [float(value) for value in pool]
+        self._validate_config_pool(pool, set(self.plan.cfg_slot_names.values()))
+        restored_pool = [float(value) for value in pool]
+        self.state.pool[:] = restored_pool
         for channel, channel_state in zip(self.state.channels, channels):
             channel.restore(channel_state)
 
     def get_config(self) -> Dict[str, float]:
         return {path: self.state.pool[slot] for path, slot in self.plan.cfg_slot_names.items()}
 
+    def _validate_config_pool(self, pool: List[Any], changed_slots: set[int]) -> None:
+        slot_names = {slot: path for path, slot in self.plan.cfg_slot_names.items()}
+        for row in self.plan.table:
+            if not changed_slots.intersection(row.cfg_slots):
+                continue
+            cfg = {slot_names[slot].rsplit(".", 1)[1]:
+                   finite_f32(pool[slot], slot_names[slot]) for slot in row.cfg_slots}
+            validate_operator_config(row.path, row.op_type, cfg)
+
     def apply_config(self, config: Dict[str, Any]) -> int:
-        applied = 0
+        if not isinstance(config, dict):
+            raise ValueError("Configuration must be a mapping of parameter paths to numbers")
+        candidate = list(self.state.pool)
+        changed_slots: set[int] = set()
         for path, val in config.items():
-            if path in self.plan.cfg_slot_names and isinstance(val, (int, float)):
-                self.state.pool[self.plan.cfg_slot_names[path]] = float(val)
-                applied += 1
-        return applied
+            if path not in self.plan.cfg_slot_names:
+                raise ValueError(f"Unknown configuration parameter {path!r}")
+            slot = self.plan.cfg_slot_names[path]
+            candidate[slot] = finite_f32(val, path)
+            changed_slots.add(slot)
+        self._validate_config_pool(candidate, changed_slots)
+        for slot in changed_slots:
+            self.state.pool[slot] = candidate[slot]
+        return len(changed_slots)
+
+    def _zero_outputs(self) -> None:
+        output_slots = set(self.plan.top_out_ports.values())
+        for domain in self.plan.indices.values():
+            output_slots.update(domain.out_ports.values())
+        for slot in output_slots:
+            self.state.pool[slot] = 0.0
 
     def step(
         self, dt: Optional[float] = None, index: Optional[str] = None,
@@ -287,18 +333,44 @@ class Pipeline:
                 raise ValueError(f"Specify index explicitly from: {list(plan.indices)}")
             index = next(iter(plan.indices))
         idx = plan.indices[index]
+        if dt is not None:
+            try:
+                finite_f32(dt, "dt")
+            except ValueError:
+                self._zero_outputs()
+                raise
         safe_dt = idx.spec.clamp_dt(dt) if idx.spec is not None else (float(dt) if dt is not None else 0.0)
 
+        validated_inputs: Dict[int, float] = {}
         if inputs:
             for port_name, val in inputs.items():
                 if port_name in idx.in_ports:
-                    pool[idx.in_ports[port_name]] = float(val)
+                    try:
+                        num = finite_f32(val, f"Input {port_name!r}")
+                    except ValueError:
+                        self._zero_outputs()
+                        raise
+                    validated_inputs[idx.in_ports[port_name]] = num
 
         if state.enabled:
-            execute_flat_domain(pool, plan.table, idx.row_indices, plan.cdc_links,
-                                state.channels, index, safe_dt, {})
+            previous_pool = pool.copy()
+            previous_channels = [channel.snapshot() for channel in state.channels]
+            try:
+                for slot, value in validated_inputs.items():
+                    pool[slot] = value
+                execute_flat_domain(pool, plan.table, idx.row_indices, plan.cdc_links,
+                                    state.channels, index, safe_dt, {})
+                for slot in idx.out_ports.values():
+                    finite_f32(pool[slot], f"Output of domain {index} at slot {slot}")
+            except Exception:
+                pool[:] = previous_pool
+                for channel, snapshot in zip(state.channels, previous_channels):
+                    channel.restore(snapshot)
+                self._zero_outputs()
+                raise
         else:
-            for out_idx in plan.top_out_ports.values():
-                pool[out_idx] = 0.0
+            for slot, value in validated_inputs.items():
+                pool[slot] = value
+            self._zero_outputs()
 
         return {name: pool[slot] for name, slot in idx.out_ports.items()}

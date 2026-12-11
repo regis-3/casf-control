@@ -46,10 +46,10 @@ typedef struct {
 
 /* Validate once during startup, before entering the control loop. */
 bool control_model_cdc_validate(const ControlModelCdcRuntime *runtime);
+bool control_model_cdc_init(ControlModelCdcRuntime *runtime);
 bool control_model_cdc_reset(ControlModelCdcRuntime *runtime);
-
-/* Call begin before model rows, end after model rows, for each domain tick. */
-void control_model_cdc_begin_domain(ControlModelCdcRuntime *runtime, uint32_t domain);
-void control_model_cdc_end_domain(ControlModelCdcRuntime *runtime, uint32_t domain);
+/* Called by one owner of this runtime; scheduling and synchronization are external. */
+bool control_model_cdc_begin_domain(ControlModelCdcRuntime *runtime, uint32_t domain);
+bool control_model_cdc_end_domain(ControlModelCdcRuntime *runtime, uint32_t domain);
 
 #endif

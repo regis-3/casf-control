@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "schema": "EnergyMeter",
+  "observe": ["out.energy_j", "out.energy_kj"],
+  "steps": [
+    {"time": 0.0, "domain": "sample_10hz", "inputs": {"power_w": 100.0},
+     "expect": {"out.energy_j": 10.0, "out.energy_kj": {"value": 0.01, "abs_tol": 0.000001}}},
+    {"time": 0.1, "domain": "sample_10hz", "inputs": {"power_w": 200.0},
+     "expect": {"out.energy_j": 30.0, "out.energy_kj": {"value": 0.03, "abs_tol": 0.000001}}},
+    {"time": 0.2, "domain": "sample_10hz", "inputs": {"power_w": 0.0},
+     "expect": {"out.energy_j": 30.0}}
+  ]
+}

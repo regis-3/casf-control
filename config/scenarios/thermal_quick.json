@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "schema": "ThermalSil",
+  "observe": ["out.target", "out.measured", "out.heater", "out.temperature"],
+  "steps": [
+    {"time": 0.00, "domain": "command_irq", "inputs": {"setpoint": 26.0},
+     "expect": {"out.target": 26.0}},
+    {"time": 0.00, "domain": "control_10hz", "expect": {"out.heater": 1.0}},
+    {"time": 0.00, "domain": "sensor_25hz"},
+    {"time": 0.00, "domain": "plant_50hz", "inputs": {"ambient": 20.0},
+     "expect": {"out.temperature": {"value": 21.994, "abs_tol": 0.001}}},
+    {"time": 0.02, "domain": "plant_50hz", "inputs": {"ambient": 20.0}},
+    {"time": 0.04, "domain": "sensor_25hz"},
+    {"time": 0.04, "domain": "plant_50hz", "inputs": {"ambient": 20.0}},
+    {"time": 0.10, "domain": "control_10hz"}
+  ]
+}

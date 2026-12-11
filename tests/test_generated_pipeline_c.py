@@ -62,6 +62,14 @@ class GeneratedPipelineCTests(unittest.TestCase):
             "Mux2": {"sel": 1.0, "in0": 4.0, "in1": 9.0},
             "ZOH": {"in": -4.0},
             "UnitDelay": {"in": 6.0},
+            "Adder": {"in1": 2.0, "in2": 3.0},
+            "Multiplier": {"in1": 2.0, "in2": 3.0},
+            "Divider": {"num": 6.0, "den": 2.0},
+            "LPF": {"in": 3.0},
+            "Derivative": {"in": 3.0},
+            "RateLimiter": {"in": 3.0},
+            "Deadband": {"in": 3.0},
+            "SaturateAsym": {"in": 3.0},
         }
         schema = {"id": "AllOps", "domains": {"fast": {"dt": 0.02, "max_dt": 0.1}},
                   "in": {}, "out": {}, "nodes": [], "links": []}
@@ -98,7 +106,14 @@ class GeneratedPipelineCTests(unittest.TestCase):
                         self.assertTrue(math.isclose(c_pool[idx.out_ports[name]], value,
                                                      rel_tol=2e-5, abs_tol=2e-5))
             pipe.apply_config({"gain.k": 5.0})
-            c_pool[pipe.resolve_slot("gain.k")] = 5.0
+            class ConfigUpdate(ctypes.Structure):
+                _fields_ = [("index", ctypes.c_uint32), ("value", ctypes.c_float)]
+            apply_config = ctypes.CDLL(str(Path(directory, "libmodel.so"))).test_model_apply_config
+            apply_config.argtypes = [ctypes.POINTER(ConfigUpdate), ctypes.c_uint32]
+            apply_config.restype = ctypes.c_bool
+            gain_id = list(pipe.plan.cfg_slot_names).index("gain.k")
+            updates = (ConfigUpdate * 1)(ConfigUpdate(gain_id, 5.0))
+            self.assertTrue(apply_config(updates, 1))
             pipe.reset()
             c_reset()
             expected = pipe.step(index="fast", inputs=inputs)

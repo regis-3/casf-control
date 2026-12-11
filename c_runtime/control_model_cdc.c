@@ -33,10 +33,12 @@ bool control_model_cdc_validate(const ControlModelCdcRuntime *runtime) {
     return true;
 }
 
+bool control_model_cdc_init(ControlModelCdcRuntime *runtime) {
+    return control_model_cdc_reset(runtime);
+}
+
 bool control_model_cdc_reset(ControlModelCdcRuntime *runtime) {
-    if (!control_model_cdc_validate(runtime)) {
-        return false;
-    }
+    if (!control_model_cdc_validate(runtime)) return false;
     for (uint32_t i = 0; i < runtime->channel_count; ++i) {
         const ControlModelCdcDesc *d = &runtime->descs[i];
         ControlModelCdcState *s = &runtime->states[i];
@@ -53,7 +55,8 @@ bool control_model_cdc_reset(ControlModelCdcRuntime *runtime) {
     return true;
 }
 
-void control_model_cdc_begin_domain(ControlModelCdcRuntime *runtime, uint32_t domain) {
+bool control_model_cdc_begin_domain(ControlModelCdcRuntime *runtime, uint32_t domain) {
+    if (runtime == 0 || domain >= runtime->domain_count) return false;
     for (uint32_t i = 0; i < runtime->channel_count; ++i) {
         const ControlModelCdcDesc *d = &runtime->descs[i];
         if (d->producer_domain == domain && d->mode == CONTROL_MODEL_CDC_UNIT_DELAY) {
@@ -87,9 +90,11 @@ void control_model_cdc_begin_domain(ControlModelCdcRuntime *runtime, uint32_t do
                 break; /* control_model_cdc_validate() rejects this before runtime. */
         }
     }
+    return true;
 }
 
-void control_model_cdc_end_domain(ControlModelCdcRuntime *runtime, uint32_t domain) {
+bool control_model_cdc_end_domain(ControlModelCdcRuntime *runtime, uint32_t domain) {
+    if (runtime == 0 || domain >= runtime->domain_count) return false;
     for (uint32_t i = 0; i < runtime->channel_count; ++i) {
         const ControlModelCdcDesc *d = &runtime->descs[i];
         ControlModelCdcState *s = &runtime->states[i];
@@ -119,4 +124,5 @@ void control_model_cdc_end_domain(ControlModelCdcRuntime *runtime, uint32_t doma
                 break; /* control_model_cdc_validate() rejects this before runtime. */
         }
     }
+    return true;
 }

@@ -1,6 +1,8 @@
 import math
+import json
 import tempfile
 import unittest
+from pathlib import Path
 
 from control_model.compiler import GraphCompilationError, SchemaCompiler
 from examples.thermal_sil import SCHEMA_DIRS, scenario_actions
@@ -8,6 +10,103 @@ from test_generated_pipeline_c import compile_generated
 
 
 class BoundaryCutTests(unittest.TestCase):
+    def test_cross_unit_cdc_is_explicit_external_transport(self) -> None:
+        for mode in ("zoh", "unit_delay", "fifo", "pulse"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                schema = {
+                    "id": "CrossUnitCdc", "domains": {"producer": {"dt": 0.01},
+                                                          "consumer": {"dt": 0.02}},
+                    "in": {"x": "f32"}, "out": {"y": "f32"},
+                    "nodes": [
+                        {"id": "source", "type": "Gain", "domain": "producer", "unit": "host"},
+                        {"id": "sink", "type": "Gain", "domain": "consumer", "unit": "target",
+                         "params": {"k": 2.0}},
+                    ],
+                    "links": [
+                        {"from": "in.x", "to": "source.in"},
+                        {"from": "source.out", "to": "sink.in",
+                         "cdc": {"type": mode, "init": -1.0, "capacity": 2}},
+                        {"from": "sink.out", "to": "out.y"},
+                    ],
+                }
+                Path(directory, "cross.json").write_text(json.dumps(schema), encoding="utf-8")
+                compiler = SchemaCompiler(directory)
+                full = compiler.compile("CrossUnitCdc")
+                host = compiler.compile("CrossUnitCdc", target_unit="host")
+                target = compiler.compile("CrossUnitCdc", target_unit="target")
+                self.assertEqual(len(full.plan.cdc_links), 1)
+                self.assertEqual(len(host.plan.cdc_links), 0)
+                self.assertEqual(len(target.plan.cdc_links), 0)
+                outbound, = host.plan.boundary_cdc
+                inbound, = target.plan.boundary_cdc
+                self.assertEqual((outbound.direction, inbound.direction), ("output", "input"))
+                self.assertEqual((outbound.port, inbound.port), ("source.out", "source.out"))
+                for link in (outbound, inbound):
+                    self.assertEqual((link.mode, link.init, link.capacity),
+                                     (mode, -1.0, 2 if mode == "fifo" else 0))
+                    self.assertEqual((link.producer_domain, link.consumer_domain),
+                                     ("producer", "consumer"))
+                self.assertEqual(host.step(index="producer", inputs={"x": 4.0})["source.out"], 4.0)
+                self.assertEqual(target.step(index="consumer", inputs={"source.out": 4.0})["y"], 8.0)
+
+    def test_cross_unit_cdc_fanout_to_two_domains_keeps_two_ports(self) -> None:
+        schema = {
+            "id": "CrossUnitFanout", "domains": {"source_tick": {"dt": 0.01},
+                                                   "left_tick": {"dt": 0.02},
+                                                   "right_tick": {"dt": 0.03}},
+            "in": {"x": "f32"}, "out": {"left": "f32", "right": "f32"},
+            "nodes": [
+                {"id": "source", "type": "Gain", "domain": "source_tick", "unit": "host"},
+                {"id": "left", "type": "Gain", "domain": "left_tick", "unit": "target"},
+                {"id": "right", "type": "Gain", "domain": "right_tick", "unit": "target"},
+            ],
+            "links": [
+                {"from": "in.x", "to": "source.in"},
+                {"from": "source.out", "to": "left.in", "cdc": "zoh"},
+                {"from": "source.out", "to": "right.in", "cdc": "zoh"},
+                {"from": "left.out", "to": "out.left"},
+                {"from": "right.out", "to": "out.right"},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "fanout.json").write_text(json.dumps(schema), encoding="utf-8")
+            cut = SchemaCompiler(directory).compile("CrossUnitFanout", target_unit="target")
+            self.assertEqual({link.port for link in cut.plan.boundary_cdc},
+                             {"source.out", "right.in"})
+            self.assertEqual(cut.step(index="left_tick", inputs={"source.out": 2.0})["left"], 2.0)
+            self.assertEqual(cut.step(index="right_tick", inputs={"right.in": 3.0})["right"], 3.0)
+
+    def test_external_signal_fanout_reaches_every_cut_input(self) -> None:
+        schema = {
+            "id": "FanoutCut", "domains": {"tick": {"dt": 0.1}},
+            "in": {"x": "f32"}, "out": {"left": "f32", "right": "f32"},
+            "nodes": [
+                {"id": "source", "type": "Gain", "domain": "tick", "unit": "host"},
+                {"id": "left", "type": "Gain", "domain": "tick", "unit": "target",
+                 "params": {"k": 2.0}},
+                {"id": "right", "type": "Gain", "domain": "tick", "unit": "target",
+                 "params": {"k": 3.0}},
+            ],
+            "links": [
+                {"from": "in.x", "to": "source.in"},
+                {"from": "source.out", "to": "left.in"},
+                {"from": "source.out", "to": "right.in"},
+                {"from": "left.out", "to": "out.left"},
+                {"from": "right.out", "to": "out.right"},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "fanout.json").write_text(json.dumps(schema), encoding="utf-8")
+            cut = SchemaCompiler(directory).compile("FanoutCut", target_unit="target")
+            self.assertEqual(cut.step(index="tick", inputs={"source.out": 2.0}),
+                             {"left": 4.0, "right": 6.0})
+            c_step, _, c_pool, _ = compile_generated(cut, directory, "fanout_cut")
+            index = cut.indices["tick"]
+            c_pool[index.in_ports["source.out"]] = 2.0
+            self.assertTrue(c_step(0, 0.0, False))
+            self.assertEqual(c_pool[index.out_ports["left"]], 4.0)
+            self.assertEqual(c_pool[index.out_ports["right"]], 6.0)
+
     def test_environment_cut_retains_only_its_internal_cdc(self) -> None:
         compiler = SchemaCompiler(SCHEMA_DIRS)
         full = compiler.compile("ThermalSil")

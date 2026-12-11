@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "id": "EnergyMeter",
+  "domains": {
+    "sample_10hz": {"mode": "periodic", "dt": 0.1, "max_dt": 0.2}
+  },
+  "in": {"power_w": "f32"},
+  "out": {"energy_j": "f32", "energy_kj": "f32"},
+  "nodes": [
+    {"id": "accumulate", "type": "Integrator", "domain": "sample_10hz",
+     "params": {"gain": 1.0}, "state_init": {"val": 0.0}},
+    {"id": "to_kj", "type": "Gain", "domain": "sample_10hz",
+     "params": {"k": 0.001}}
+  ],
+  "links": [
+    {"from": "in.power_w", "to": "accumulate.in"},
+    {"from": "accumulate.out", "to": "out.energy_j"},
+    {"from": "accumulate.out", "to": "to_kj.in"},
+    {"from": "to_kj.out", "to": "out.energy_kj"}
+  ]
+}

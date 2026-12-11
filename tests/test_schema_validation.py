@@ -26,6 +26,32 @@ def compile_schema(schema, extra=None, overrides=None):
 
 
 class SchemaValidationTests(unittest.TestCase):
+    def test_versioned_schema_format_rejects_typos_and_duplicate_ids(self):
+        cases = [
+            ({"version": 2}, "schema.version must be 1"),
+            ({"nodse": []}, "unknown fields"),
+            ({"domains": {"fast": {"dt": 0.01, "max_dt": 0.1, "dtt": 0.1}}},
+             "schema.domains.fast has unknown fields"),
+            ({"nodes": [{"id": "gain", "type": "Gain"},
+                        {"id": "gain", "type": "Gain"}]}, "duplicate node ID"),
+            ({"links": [{"from": "in.x", "to": "gain.in", "cdcc": "zoh"}]},
+             "schema.links\\[0\\] has unknown fields"),
+            ({"links": [{"from": "in.x", "to": "gain.in",
+                         "cdc": {"type": "fifo", "capacity": 0}}]}, "positive integer"),
+        ]
+        for change, message in cases:
+            with self.subTest(change=change):
+                schema = {**base_schema(), "version": 1, **change}
+                with self.assertRaisesRegex(GraphCompilationError, message):
+                    compile_schema(schema)
+
+    def test_duplicate_json_keys_report_source_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory, "duplicate.json")
+            file.write_text('{"id":"A","id":"B"}', encoding="utf-8")
+            with self.assertRaisesRegex(GraphCompilationError, "duplicate.json.*Duplicate JSON key 'id'"):
+                SchemaCompiler(directory)
+
     def test_port_existence_and_direction(self):
         invalid = [
             ({"from": "gain.missing", "to": "out.y"}, "Endpoint"),
@@ -129,6 +155,27 @@ class SchemaValidationTests(unittest.TestCase):
             compile_schema(root, [controller], overrides={"controller.missing.k": 3.0})
         pipeline = compile_schema(root, [controller])
         self.assertEqual(pipeline.get_config()["controller.gain.k"], 2.0)
+
+    def test_composite_cycle_reports_compilation_error(self):
+        root = {"id": "A", "nodes": [{"id": "b", "type": "B"}]}
+        other = {"id": "B", "nodes": [{"id": "a", "type": "A"}]}
+        with self.assertRaisesRegex(GraphCompilationError, "Cyclic composite schema reference"):
+            compile_schema(root, [other])
+
+    def test_composite_defaults_and_invalid_children(self):
+        controller = {"id": "Controller", "params": {"gain.k": 2.0},
+                      "nodes": [{"id": "gain", "type": "Gain"}]}
+        root = {"id": "Root", "domains": {"fast": {"dt": 0.01}},
+                "nodes": [{"id": "controller", "type": "Controller", "domain": "fast"}]}
+        pipeline = compile_schema(root, [controller])
+        self.assertEqual(pipeline.get_config()["controller.gain.k"], 2.0)
+        root["nodes"][0]["state_init"] = {"gain.val": 1.0}
+        with self.assertRaisesRegex(GraphCompilationError, "cannot define state_init"):
+            compile_schema(root, [controller])
+        root["nodes"] = [{"id": "gain", "type": "Gain", "domain": "fast",
+                          "nodes": [{"id": "child", "type": "Gain"}]}]
+        with self.assertRaisesRegex(GraphCompilationError, "cannot have child nodes"):
+            compile_schema(root)
 
 
 if __name__ == "__main__":

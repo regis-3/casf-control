@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "schema": "ThermalSil",
+  "observe": [
+    "out.target",
+    "out.measured",
+    "out.heater",
+    "controller.loop.pid.kp",
+    "out.temperature"
+  ],
+  "steps": [
+    {
+      "time": 0.0,
+      "domain": "command_irq",
+      "inputs": {
+        "setpoint": 23.0
+      },
+      "expect": {
+        "out.target": 23.0
+      }
+    },
+    {
+      "time": 0.0,
+      "domain": "sensor_25hz",
+      "expect": {
+        "out.measured": 22.0
+      }
+    },
+    {
+      "time": 0.0,
+      "domain": "control_10hz",
+      "expect": {
+        "out.heater": {
+          "value": 0.912,
+          "abs_tol": 1e-06
+        }
+      }
+    },
+    {
+      "time": 0.0,
+      "domain": "plant_50hz",
+      "inputs": {
+        "ambient": 20.0
+      },
+      "expect": {
+        "out.temperature": {
+          "value": 21.994,
+          "abs_tol": 1e-06
+        }
+      }
+    },
+    {
+      "time": 0.1,
+      "config": {
+        "controller.loop.pid.kp": 0.4,
+        "controller.loop.pid.ki": 0.0
+      },
+      "expect": {
+        "controller.loop.pid.kp": 0.4
+      }
+    },
+    {
+      "time": 0.1,
+      "domain": "control_10hz",
+      "expect": {
+        "out.heater": {
+          "value": 0.412,
+          "abs_tol": 1e-06
+        }
+      }
+    },
+    {
+      "time": 0.1,
+      "domain": "plant_50hz",
+      "inputs": {
+        "ambient": 20.0
+      }
+    }
+  ]
+}

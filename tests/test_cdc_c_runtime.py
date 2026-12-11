@@ -44,10 +44,12 @@ class CdcCRuntimeTests(unittest.TestCase):
                 c = ctypes.CDLL(str(library))
                 c.control_model_cdc_validate.argtypes = [ctypes.POINTER(CdcRuntime)]
                 c.control_model_cdc_validate.restype = ctypes.c_bool
-                c.control_model_cdc_reset.argtypes = [ctypes.POINTER(CdcRuntime)]
-                c.control_model_cdc_reset.restype = ctypes.c_bool
+                c.control_model_cdc_init.argtypes = [ctypes.POINTER(CdcRuntime)]
+                c.control_model_cdc_init.restype = ctypes.c_bool
                 c.control_model_cdc_begin_domain.argtypes = [ctypes.POINTER(CdcRuntime), ctypes.c_uint32]
+                c.control_model_cdc_begin_domain.restype = ctypes.c_bool
                 c.control_model_cdc_end_domain.argtypes = [ctypes.POINTER(CdcRuntime), ctypes.c_uint32]
+                c.control_model_cdc_end_domain.restype = ctypes.c_bool
 
                 pipe = compiled_pipeline({"type": mode, "init": -5.0, "capacity": 2}, directory)
                 layout = pipe.cdc_static_layout()
@@ -63,21 +65,21 @@ class CdcCRuntimeTests(unittest.TestCase):
                     pool, layout["pool_size"], layout["domain_count"],
                 )
                 self.assertTrue(c.control_model_cdc_validate(ctypes.byref(runtime)))
-                self.assertTrue(c.control_model_cdc_reset(ctypes.byref(runtime)))
+                self.assertTrue(c.control_model_cdc_init(ctypes.byref(runtime)))
                 fast_id, slow_id = layout["domains"]["fast"], layout["domains"]["slow"]
                 src, dst = layout["channels"][0]["src_slot"], layout["channels"][0]["dst_slot"]
 
                 def fast(value):
                     pipe.step(index="fast", inputs={"x": value})
-                    c.control_model_cdc_begin_domain(ctypes.byref(runtime), fast_id)
+                    self.assertTrue(c.control_model_cdc_begin_domain(ctypes.byref(runtime), fast_id))
                     pool[src] = value  # Gain(k=1) from this test schema.
-                    c.control_model_cdc_end_domain(ctypes.byref(runtime), fast_id)
+                    self.assertTrue(c.control_model_cdc_end_domain(ctypes.byref(runtime), fast_id))
 
                 def slow():
                     expected = pipe.step(index="slow")["y"]
-                    c.control_model_cdc_begin_domain(ctypes.byref(runtime), slow_id)
+                    self.assertTrue(c.control_model_cdc_begin_domain(ctypes.byref(runtime), slow_id))
                     actual = pool[dst]  # Gain(k=1) from this test schema.
-                    c.control_model_cdc_end_domain(ctypes.byref(runtime), slow_id)
+                    self.assertTrue(c.control_model_cdc_end_domain(ctypes.byref(runtime), slow_id))
                     self.assertAlmostEqual(actual, expected, places=5)
                     return actual
 

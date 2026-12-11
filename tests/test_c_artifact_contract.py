@@ -19,7 +19,7 @@ class CArtifactContractTests(unittest.TestCase):
             output = Path(directory)
             header, source = pipeline.export_c(output, symbol="thermal_sil")
             header_text = header.read_text(encoding="utf-8")
-            self.assertIn("#define THERMAL_SIL_ARTIFACT_VERSION 1u", header_text)
+            self.assertIn("#define THERMAL_SIL_ARTIFACT_VERSION 4u", header_text)
             self.assertIn("#define THERMAL_SIL_FIFO_SIZE 0u", header_text)
 
             program = output / "firmware_adapter.c"
@@ -40,7 +40,8 @@ int main(void) {
     const size_t actual_flash = sizeof(thermal_sil_initial) + sizeof(thermal_sil_slots)
         + sizeof(thermal_sil_rows) + sizeof(thermal_sil_domain_rows)
         + sizeof(thermal_sil_domains) + sizeof(thermal_sil_config_slots)
-        + sizeof(thermal_sil_top_outputs) + sizeof(thermal_sil_cdc_desc)
+        + sizeof(thermal_sil_top_outputs) + sizeof(thermal_sil_input_slots)
+        + sizeof(thermal_sil_output_slots) + sizeof(thermal_sil_cdc_desc)
         + sizeof(thermal_sil_plan);
     if (THERMAL_SIL_RAM_OBJECT_BYTES != actual_ram ||
         THERMAL_SIL_FLASH_OBJECT_BYTES != actual_flash) return 1;
@@ -66,8 +67,8 @@ int main(void) {
             self.assertGreater(ram, 0)
             self.assertGreater(flash, 0)
 
-            header.write_text(header_text.replace("THERMAL_SIL_ARTIFACT_VERSION 1u",
-                                                  "THERMAL_SIL_ARTIFACT_VERSION 2u"), encoding="utf-8")
+            header.write_text(header_text.replace("THERMAL_SIL_ARTIFACT_VERSION 4u",
+                                                  "THERMAL_SIL_ARTIFACT_VERSION 5u"), encoding="utf-8")
             mismatch = subprocess.run([
                 "cc", "-std=c11", "-fsyntax-only", "-I", str(ROOT / "c_runtime"),
                 "-I", str(output), str(source),

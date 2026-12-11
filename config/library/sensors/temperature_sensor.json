@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "TemperatureSensor",
   "domain": "sensor_25hz",
   "in": {"temperature": "f32"},

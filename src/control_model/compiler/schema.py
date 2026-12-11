@@ -1,17 +1,17 @@
 from __future__ import annotations
 
 import copy
-import json
-import math
-import struct
+import difflib
 from collections import deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from ..execution.cdc import create_cdc
-from ..execution.pipeline import CdcLink, CompiledPlan, ExecutableRow, Index, Pipeline
+from ..execution.pipeline import BoundaryCdcLink, CdcLink, CompiledCdcLink, CompiledPlan, ExecutableRow, Index, Pipeline
 from ..model.schema import BlockSchema, Domain, Node
+from ..model.format import load_json_document, validate_schema_document
+from ..model.parameters import finite_f32, validate_operator_config
 from ..execution.operators import OPS
 from .ir import Instruction
 
@@ -21,22 +21,10 @@ class GraphCompilationError(Exception):
 
 
 def _finite_f32(value: Any, label: str) -> float:
-    if isinstance(value, bool):
-        raise GraphCompilationError(f"{label} must be a finite number")
     try:
-        result = float(value)
-    except (TypeError, ValueError) as exc:
-        raise GraphCompilationError(f"{label} must be a finite number") from exc
-    if not math.isfinite(result):
-        raise GraphCompilationError(f"{label} must be a finite number")
-    try:
-        packed = struct.pack("f", result)
-    except OverflowError as exc:
-        raise GraphCompilationError(f"{label} does not fit C float") from exc
-    rounded = struct.unpack("f", packed)[0]
-    if not math.isfinite(rounded) or (result != 0.0 and rounded == 0.0):
-        raise GraphCompilationError(f"{label} does not fit C float")
-    return result
+        return finite_f32(value, label)
+    except ValueError as exc:
+        raise GraphCompilationError(str(exc)) from exc
 
 
 def _validate_domain(domain: Domain) -> None:
@@ -67,14 +55,10 @@ def _validate_operator(path: str, op_type: str, params: Dict[str, Any], state_in
         _finite_f32(value, f"{path}.state.{name}")
     if op_type == "UnitDelay" and "init" in params:
         _finite_f32(params["init"], f"{path}.init")
-    if op_type == "MotorInertia1D" and (cfg["J"] <= 0 or cfg["b"] < 0):
-        raise GraphCompilationError(f"{path}: MotorInertia1D requires J > 0 and b >= 0")
-    if op_type == "KinematicsCos" and not 0 < cfg["min_cos"] <= 1:
-        raise GraphCompilationError(f"{path}: KinematicsCos requires 0 < min_cos <= 1")
-    if op_type in ("PID_Basic", "PID_Advanced") and cfg["i_limit"] < 0:
-        raise GraphCompilationError(f"{path}: {op_type} requires i_limit >= 0")
-    if op_type == "Clamp" and cfg["limit"] < 0:
-        raise GraphCompilationError(f"{path}: Clamp requires limit >= 0")
+    try:
+        validate_operator_config(path, op_type, cfg)
+    except ValueError as exc:
+        raise GraphCompilationError(str(exc)) from exc
 
 
 @dataclass
@@ -122,10 +106,11 @@ class SymbolTable:
 class NodeFlattener:
     """Flattens hierarchical composite nodes into flat instructions and resolved links. / Розгортає ієрархічне дерево вузлів у плоский список інструкцій."""
 
-    def __init__(self, schemas: Dict[str, BlockSchema], ir: SymbolTable) -> None:
+    def __init__(self, schemas: Dict[str, BlockSchema], ir: SymbolTable, root_id: Optional[str] = None) -> None:
         self.schemas = schemas
         self.ir = ir
         self.override_paths: List[str] = []
+        self._stack: List[str] = [root_id] if root_id else []
 
     def _register_domains(self, domains: Dict[str, Domain]) -> None:
         for name, spec in domains.items():
@@ -147,11 +132,15 @@ class NodeFlattener:
             cdom = child.domain or curr_dom
             cunit = child.unit or curr_unit
             cparams, child_ov = self._merge_params(child, overrides)
+            if child.type in OPS and child.nodes:
+                raise GraphCompilationError(f"Atomic operator '{child.type}' at '{cpath}' cannot have child nodes")
             if child.type not in OPS:
                 for key in child.params:
                     if "." not in key:
                         raise GraphCompilationError(f"Unknown composite parameter '{key}' at '{cpath}'")
                     self.override_paths.append(f"{cpath}.{key}")
+                if child.state_init:
+                    raise GraphCompilationError(f"Composite node '{cpath}' cannot define state_init")
 
             if not child.nodes and child.type in OPS:
                 self._visit_atomic(child, cpath, cdom, cunit, cparams)
@@ -184,14 +173,24 @@ class NodeFlattener:
         self.ir.instructions.append(Instruction(path, node.type, dom, unit, params, ins, outs, cfgs, states))  # type: ignore[arg-type]
 
     def _visit_composite(self, node: Node, path: str, dom: str, unit: str, overrides: Dict[str, Any]) -> None:
+        if node.type and node.type in self._stack:
+            cycle = " -> ".join([*self._stack, node.type])
+            raise GraphCompilationError(f"Cyclic composite schema reference: {cycle}")
         base = self.schemas.get(node.type) if node.type else None
         if base is None and not node.nodes:
             raise GraphCompilationError(f"Unknown node type '{node.type}' at '{path}'.")
         if base is not None:
             self._register_domains(base.domains)
+            for key in base.params:
+                if "." not in key:
+                    raise GraphCompilationError(f"Unknown composite parameter '{key}' at '{path}'")
+                self.override_paths.append(f"{path}.{key}")
+            if base.state_init:
+                raise GraphCompilationError(f"Composite schema '{base.id}' cannot define state_init")
 
         eff_dom = node.domain or (base.domain if base and base.domain != "default" else None) or dom
         eff_unit = node.unit or (base.unit if base and base.unit != "default" else None) or unit
+        merged_overrides = {**(base.params if base else {}), **overrides}
 
         merged = Node(
             id=node.id,
@@ -202,7 +201,13 @@ class NodeFlattener:
             children=list(base.nodes if base else []) + list(node.nodes),
             links=list(base.links if base else []) + list(node.links),
         )
-        self.visit(merged, path, eff_dom, eff_unit, overrides)
+        if node.type:
+            self._stack.append(node.type)
+        try:
+            self.visit(merged, path, eff_dom, eff_unit, merged_overrides)
+        finally:
+            if node.type:
+                self._stack.pop()
 
     def _alloc_boundary_ports(self, node: Node, prefix: str) -> None:
         for p, t in node.inputs.items():
@@ -272,13 +277,19 @@ class SchemaCompiler:
     def __init__(self, schemas_dirs: Union[str, Path, Iterable[Union[str, Path]]]) -> None:
         dirs = [schemas_dirs] if isinstance(schemas_dirs, (str, Path)) else list(schemas_dirs)
         self._schemas: Dict[str, BlockSchema] = {}
+        schema_paths: Dict[str, Path] = {}
         for d in dirs:
-            for p in Path(d).glob("*.json"):
+            for p in sorted(Path(d).glob("*.json")):
                 try:
-                    s = BlockSchema.from_dict(json.loads(p.read_text(encoding="utf-8")))
+                    raw = load_json_document(p.read_text(encoding="utf-8"))
+                    validate_schema_document(raw)
+                    s = BlockSchema.from_dict(raw)
                 except (KeyError, TypeError, ValueError) as exc:
                     raise GraphCompilationError(f"Invalid schema file '{p}': {exc}") from exc
+                if s.id in self._schemas:
+                    raise GraphCompilationError(f"Duplicate schema ID '{s.id}' in '{schema_paths[s.id]}' and '{p}'")
                 self._schemas[s.id] = s
+                schema_paths[s.id] = p
 
     def list_units(self, schema_id: str) -> List[str]:
         pipe = self.compile(schema_id)
@@ -299,26 +310,34 @@ class SchemaCompiler:
         target_unit: Optional[str] = None,
     ) -> Pipeline:
         if schema_id not in self._schemas:
-            raise GraphCompilationError(f"Schema '{schema_id}' not found.")
+            close = difflib.get_close_matches(schema_id, self._schemas, n=1)
+            hint = f" Did you mean '{close[0]}'?" if close else " Check --schemas directories."
+            raise GraphCompilationError(f"Schema '{schema_id}' not found.{hint}")
         root = self._schemas[schema_id]
         ir = SymbolTable(domains=dict(root.domains))
 
-        flattener = NodeFlattener(self._schemas, ir)
+        flattener = NodeFlattener(self._schemas, ir, root_id=root.id)
+        for key in root.params:
+            if "." not in key:
+                raise GraphCompilationError(f"Unknown composite parameter '{key}' at '{root.id}'")
+        root_overrides = {**root.params, **(param_overrides or {})}
         flattener.visit(
-            root, "", root.domain or "default", root.unit or "default", param_overrides or {}
+            root, "", root.domain or "default", root.unit or "default", root_overrides
         )
         for endpoint in ir.port_slot:
             dtype = ir.port_type[endpoint]
             if dtype != "f32":
                 raise GraphCompilationError(f"Unsupported port type '{dtype}' at '{endpoint}'; only f32 is supported")
-        for path in (*flattener.override_paths, *(param_overrides or {})):
+        for path in (*flattener.override_paths, *root_overrides):
             if path not in ir.cfg_slot_names:
                 raise GraphCompilationError(f"Unknown parameter override '{path}'")
         for inst in ir.instructions:
             if inst.domain != "default" and inst.domain not in ir.domains:
                 raise GraphCompilationError(f"Unknown domain '{inst.domain}' at '{inst.path}'")
 
-        slot_dom, direct_wires, cut_in_ports, cut_out_ports, cdc_links = self._link_and_partition(ir, target_unit)
+        slot_dom, direct_wires, cut_in_ports, cut_out_ports, cdc_links, boundary_cdc = self._link_and_partition(
+            ir, target_unit, fallback_domain=root.domain if root.domain != "default" else None
+        )
 
         table, indices = self._build_pipeline_tables(
             ir, root, slot_dom, direct_wires, target_unit, cut_in_ports, cut_out_ports
@@ -354,6 +373,7 @@ class SchemaCompiler:
             indices=indices,
             top_out_ports=top_out,
             cdc_links=cdc_links,
+            boundary_cdc=tuple(boundary_cdc),
         )
         if target_unit is not None:
             plan = self._compact_slots(plan)
@@ -404,7 +424,8 @@ class SchemaCompiler:
     def _link_and_partition(
         ir: SymbolTable,
         target_unit: Optional[str],
-    ) -> Tuple[Dict[int, str], Dict[int, int], Dict[str, Tuple[str, int]], Dict[str, Tuple[str, int]], List[CdcLink]]:
+        fallback_domain: Optional[str] = None,
+    ) -> Tuple[Dict[int, str], Dict[int, int], Dict[str, Tuple[str, int]], Dict[str, Tuple[str, int]], List[CdcLink], List[BoundaryCdcLink]]:
         driven: set[int] = set()
         for _, dst_ep, _ in ir.links:
             s_dst = ir.port_slot[dst_ep]
@@ -412,8 +433,11 @@ class SchemaCompiler:
                 raise GraphCompilationError(f"Multiple drivers on '{dst_ep}'.")
             driven.add(s_dst)
 
+        inst_slots = {s for inst in ir.instructions for s in (*inst.in_slots, *inst.out_slots)}
         slot_dom = {s: inst.domain for inst in ir.instructions for s in (*inst.in_slots, *inst.out_slots)}
-        slot_unit = {s: inst.unit for inst in ir.instructions for s in (*inst.in_slots, *inst.out_slots)}
+        slot_units: Dict[int, set[str]] = {
+            s: {inst.unit} for inst in ir.instructions for s in (*inst.in_slots, *inst.out_slots)
+        }
 
         changed = True
         while changed:
@@ -425,15 +449,27 @@ class SchemaCompiler:
                         slot_dom[s2], changed = slot_dom[s1], True
                     elif s2 in slot_dom and s1 not in slot_dom:
                         slot_dom[s1], changed = slot_dom[s2], True
-                if s1 in slot_unit and s2 not in slot_unit:
-                    slot_unit[s2], changed = slot_unit[s1], True
-                elif s2 in slot_unit and s1 not in slot_unit:
-                    slot_unit[s1], changed = slot_unit[s2], True
+                if cdc is None and s1 not in inst_slots and s2 in slot_units:
+                    before = len(slot_units.get(s1, ()))
+                    slot_units.setdefault(s1, set()).update(slot_units[s2])
+                    if len(slot_units[s1]) != before:
+                        changed = True
+                if cdc is None and s2 not in inst_slots and s1 in slot_units:
+                    before = len(slot_units.get(s2, ()))
+                    slot_units.setdefault(s2, set()).update(slot_units[s1])
+                    if len(slot_units[s2]) != before:
+                        changed = True
+
+        slot_unit: Dict[int, str] = {
+            s: next(iter(units)) for s, units in slot_units.items() if len(units) == 1
+        }
+        pass_dom = fallback_domain or (next(iter(ir.domains)) if len(ir.domains) == 1 else ("default" if not ir.domains else None))
 
         direct_wires: Dict[int, int] = {}
         cut_in_ports: Dict[str, Tuple[str, int]] = {}
         cut_out_ports: Dict[str, Tuple[str, int]] = {}
         cdc_links: List[CdcLink] = []
+        boundary_cdc: List[BoundaryCdcLink] = []
 
         for src_ep, dst_ep, cdc in ir.links:
             s_src, s_dst = ir.port_slot[src_ep], ir.port_slot[dst_ep]
@@ -443,15 +479,49 @@ class SchemaCompiler:
             # Partition boundary links when slicing a specific target unit.
             if target_unit is not None and u_src and u_dst and u_src != u_dst:
                 if u_dst == target_unit:
-                    cut_in_ports[src_ep] = (d_dst or "default", s_dst)
+                    dom_name = d_dst or "default"
+                    if src_ep not in cut_in_ports:
+                        port = src_ep
+                        cut_in_ports[port] = (dom_name, s_dst)
+                    else:
+                        prev_dom, prev_slot = cut_in_ports[src_ep]
+                        if prev_dom == dom_name and cdc is None:
+                            direct_wires[s_dst] = prev_slot
+                            port = src_ep
+                        else:
+                            port = dst_ep
+                            cut_in_ports[port] = (dom_name, s_dst)
+                    if cdc is not None:
+                        desc = CompiledCdcLink.freeze(CdcLink(s_src, s_dst, d_src or dom_name,
+                                                              dom_name, create_cdc(cdc)))
+                        boundary_cdc.append(BoundaryCdcLink(
+                            "input", port, src_ep, dst_ep, desc.producer_domain,
+                            desc.consumer_domain, desc.mode, desc.init, desc.capacity,
+                        ))
                     continue
                 if u_src == target_unit:
                     cut_out_ports[src_ep] = (d_src or "default", s_src)
+                    if cdc is not None:
+                        desc = CompiledCdcLink.freeze(CdcLink(s_src, s_dst, d_src or "default",
+                                                              d_dst or "default", create_cdc(cdc)))
+                        boundary_cdc.append(BoundaryCdcLink(
+                            "output", src_ep, src_ep, dst_ep, desc.producer_domain,
+                            desc.consumer_domain, desc.mode, desc.init, desc.capacity,
+                        ))
                     continue
                 continue
 
             if target_unit is not None and u_src != target_unit and u_dst != target_unit:
                 continue
+
+            if cdc is None and d_src is None and d_dst is None:
+                if pass_dom is None:
+                    raise GraphCompilationError(
+                        f"Pass-through link '{src_ep} -> {dst_ep}' has ambiguous domain across {sorted(ir.domains)}"
+                    )
+                slot_dom[s_src] = pass_dom
+                slot_dom[s_dst] = pass_dom
+                d_src = d_dst = pass_dom
 
             if cdc is not None or (d_src and d_dst and d_src != d_dst):
                 cfg = {"type": cdc} if isinstance(cdc, str) else (cdc or {"type": "zoh"})
@@ -470,7 +540,7 @@ class SchemaCompiler:
 
         for link in cdc_links:
             link.src_slot = SchemaCompiler._trace_wire(link.src_slot, direct_wires)
-        return slot_dom, direct_wires, cut_in_ports, cut_out_ports, cdc_links
+        return slot_dom, direct_wires, cut_in_ports, cut_out_ports, cdc_links, boundary_cdc
 
     def _build_pipeline_tables(
         self,
@@ -491,6 +561,15 @@ class SchemaCompiler:
         by_dom: Dict[str, List[Instruction]] = {}
         for inst in active_insts:
             by_dom.setdefault(inst.domain, []).append(inst)
+        if target_unit is None:
+            for p in root.inputs:
+                dom = slot_dom.get(ir.port_slot[f"in.{p}"])
+                if dom is not None:
+                    by_dom.setdefault(dom, [])
+            for p in root.outputs:
+                dom = slot_dom.get(self._trace_wire(ir.port_slot[f"out.{p}"], direct_wires))
+                if dom is not None:
+                    by_dom.setdefault(dom, [])
 
         table: List[ExecutableRow] = []
         indices: Dict[str, Index] = {}

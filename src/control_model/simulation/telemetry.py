@@ -29,15 +29,15 @@ class LiveTelemetry:
     def __init__(
         self,
         pipe: Pipeline,
-        bus: EventMediator,
-        watch_signals: Dict[str, str],
+        bus: Optional[EventMediator] = None,
+        watch_signals: Optional[Dict[str, str]] = None,
         udp_addr: Optional[tuple[str, int]] = ("127.0.0.1", 9870),
         history_len: int = 50_000,
     ) -> None:
         self.pipe = pipe
         self.bus = bus
         self._slots: Dict[str, int] = {
-            alias: pipe.resolve_slot(path) for alias, path in watch_signals.items()
+            alias: pipe.resolve_slot(path) for alias, path in (watch_signals or {}).items()
         }
         self.logs: Deque[LogRecord] = deque(maxlen=history_len)
         self.samples: Deque[Dict[str, float]] = deque(maxlen=history_len)
@@ -47,6 +47,17 @@ class LiveTelemetry:
         self._udp_addr = udp_addr
         if udp_addr is not None:
             self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    def close(self) -> None:
+        if self._sock is not None:
+            self._sock.close()
+            self._sock = None
+
+    def __enter__(self) -> LiveTelemetry:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def log_event(self, t: float, kind: str, name: str, **payload: Any) -> None:
         rec = LogRecord(t=t, kind=kind, name=name, payload=payload)
