@@ -66,7 +66,7 @@ Other stateful operators compute outputs and next state from current inputs and 
 
 * **Boundary Cut Semantics (`target_unit`):** When compiling part of a system (e.g., removing plant nodes), links crossing the cut become external boundary signals. Missing or misclassifying a cut wire breaks closed-loop or open-loop test harnesses.
 
-* **Slot & Index Alignment (`ExecutionPlan`):** In flat-pool execution, any mismatch between port/param/state slot indices and operator implementations causes silent wrong-signal reads or corrupted state snapshots.
+* **Slot & Index Alignment (`ExecutionTable`):** In flat-pool execution, any mismatch between port/param/state slot indices and operator implementations causes silent wrong-signal reads or corrupted state snapshots.
 
 * **Core vs. Runtime Leakage:** Placing safety supervisors, timers, I/O drivers, or simulation schedulers inside core nodes couples the math model to a single environment and makes STM32 reuse harder.
 

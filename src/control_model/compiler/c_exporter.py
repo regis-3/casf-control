@@ -9,16 +9,25 @@ from __future__ import annotations
 
 import re
 import struct
-from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
 from ..export import operator_config
+from ..models.c_layout import (
+    CLayout,
+    CNode,
+    CNodeType,
+    ChannelRow,
+    DomainRow,
+    InitialValue,
+    OperatorRow,
+    SlotGroup,
+)
+from ..models.execution import ExecutionTable
 from ..numeric import finite_f32
 from ..operators import PID, Adder, Clamp, Gain, Integrator, Subtractor, UnitDelay
-from ..planning import ExecutionPlan
 
 _ARTIFACT_VERSION = 9
 _UINT32_MAX = 2**32 - 1
@@ -31,19 +40,6 @@ _CDC_MODES = {
 }
 
 
-@dataclass(frozen=True)
-class SlotGroup:
-    offset: int
-    count: int
-
-
-@dataclass(frozen=True)
-class CNodeType:
-    struct: str
-    descriptor: str
-    param_prefix: str = ""
-
-
 _NODE_TYPES = {
     PID: CNodeType("CsPid", "cs_pid_type", "params."),
     Gain: CNodeType("CsGain", "cs_gain_type"),
@@ -54,70 +50,14 @@ _NODE_TYPES = {
     UnitDelay: CNodeType("CsUnitDelay", "cs_unit_delay_type"),
 }
 
-@dataclass(frozen=True)
-class CNode:
-    name: str
-    type: CNodeType
 
-
-@dataclass(frozen=True)
-class InitialValue:
-    target: str
-    initial: float
-    nonnegative: bool = False
-
-
-@dataclass(frozen=True)
-class OperatorRow:
-    path: str
-    id: str
-    node: CNode
-    inputs: tuple[int, ...]
-    output: int
-
-@dataclass(frozen=True)
-class DomainRow:
-    name: str
-    rows: SlotGroup
-    default_dt: float | None
-    min_dt: float
-    max_dt: float
-
-
-@dataclass(frozen=True)
-class ChannelRow:
-    path: str
-    mode: str
-    src_slot: int
-    dst_slot: int
-    producer_domain: int
-    consumer_domain: int
-    fifo_offset: int
-    fifo_capacity: int
-    init: float
-
-
-@dataclass(frozen=True)
-class CLayout:
-    rows: list[OperatorRow]
-    domain_rows: list[int]
-    domains: list[DomainRow]
-    config: list[InitialValue]
-    node_initial_state: list[InitialValue]
-    inputs: dict[str, int]
-    outputs: dict[str, int]
-    channels: list[ChannelRow]
-    fifo_size: int
-    signal_names: tuple[str, ...]
-
-
-def _append_group(table: list[int], entries: list[int]) -> SlotGroup:
+def _append_group(table: list[int], entries: tuple[int, ...]) -> SlotGroup:
     group = SlotGroup(offset=len(table), count=len(entries))
     table.extend(entries)
     return group
 
 
-def _layout(plan: ExecutionPlan) -> CLayout:
+def _layout(plan: ExecutionTable) -> CLayout:
     for name, dtype in plan.signal_types.items():
         if dtype != "f32":
             raise ValueError(f"C export requires f32 ports, got {dtype!r} at {name!r}")
@@ -147,7 +87,7 @@ def _layout(plan: ExecutionPlan) -> CLayout:
     domain_ids = {name: index for index, name in enumerate(plan.domains or (None,))}
     for domain in domain_ids:
         timing = plan.timing[domain]
-        indices = [index for index, call in enumerate(plan.instructions) if call.domain == domain]
+        indices = plan.domain_steps[domain].rows
         domains.append(DomainRow(domain or "default", _append_group(domain_rows, indices),
                                  timing.default_dt, timing.min_dt, timing.max_dt))
 
@@ -210,7 +150,7 @@ def _c_string(value: str) -> str:
                          else f"\\{byte:03o}" for byte in value.encode("utf-8")) + '"'
 
 
-def export_c(plan: ExecutionPlan, directory: str | Path, symbol: str = "cs_model") -> tuple[Path, Path]:
+def export_c(plan: ExecutionTable, directory: str | Path, symbol: str = "cs_model") -> tuple[Path, Path]:
     """Write model C tables and the portable runtime needed to compile them."""
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", symbol) or symbol.lower() in {"cs", "cs_pipeline"}:
         raise ValueError("Expected a C identifier distinct from the shared runtime")

@@ -172,17 +172,17 @@
         <p>Володіє вузлами й іменованими зв’язками. Сам вузол <code>pid</code> зберігає поточний інтеграл.</p>
       </li>
       <li class="map-card map-plan">
-        <small>Розв’язуємо зв’язки й нумеруємо сигнали</small>
-        <h3><code>ExecutionPlan</code></h3>
+        <small><code>compile_pipeline()</code> нумерує сигнали</small>
+        <h3><code>ExecutionTable</code></h3>
         <p>Тримає порядок, слоти й опис CDC. Рядок <code>pid: [0] → [1]</code> посилається на живий вузол.</p>
       </li>
     </ol>
 
-    <p class="map-fork-label">Далі план використовує Python або C ↓</p>
+    <p class="map-fork-label">Таблицю використовує Python або C ↓</p>
     <div class="map-branches">
       <section class="map-branch" aria-label="Шлях виконання в Python">
         <h3>Python</h3>
-        <p><code>TableExecutor</code> бере інструкцію з плану і викликає <code>node.step()</code>.</p>
+        <p><code>TableExecutor</code> бере інструкцію з таблиці і викликає <code>node.step()</code>.</p>
         <div class="map-card map-state">
           <strong><code>ExecutionSession</code></strong>
           <p>Тримає значення сигналів, живі CDC, номер такту й знімки. У знімку лежить копія стану PID для відкату.</p>
@@ -278,7 +278,7 @@
   <footer><a href="developer-guide.ua.md">Мануал</a> · <a href="../config/examples/pid_gain/controller.json">Конфіг PID → Gain</a> · <a href="../src/control_model/planning.py">Код планування</a></footer>
 </main>
 <script>
-  // Slot numbers and sample values were checked against ExecutionPlan and TableExecutor.
+  // Slot numbers come from ExecutionTable and TableExecutor computes the sample values.
   const examples = {
     direct: {
       domains: ["default", "default"],

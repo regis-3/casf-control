@@ -2,27 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from typing import Any
 
-from .models.ports import StructType
+from .models.build import TypeLookup, _BuildContext
 from .models.schema import NodeSpec
 from .nodes import Node, Pipeline
 from .partition import slice_unit
-
-TypeLookup = Callable[[str], type[Node] | None]
-
-
-@dataclass(frozen=True)
-class _BuildContext:
-    resolve_type: TypeLookup
-    library: Mapping[str, NodeSpec]
-    stack: tuple[str, ...] = ()
-    domain: str | None = None
-    unit: str | None = None
-    types: Mapping[str, StructType] = field(default_factory=dict)
 
 
 def _override_children(children: tuple[NodeSpec, ...], overrides: Mapping[str, Any]) -> tuple[NodeSpec, ...]:

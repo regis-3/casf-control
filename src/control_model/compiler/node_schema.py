@@ -12,11 +12,12 @@ from struct import pack
 from typing import Any
 
 from ..export import operator_config
+from ..models.execution import DomainTiming, ExecutionTable
 from ..models.ports import Signal, StructType, initial_value, validate_value
 from ..nodes import Node, Pipeline
 from ..numeric import finite_f32
 from ..operators import PID, Adder, Clamp, Gain, Integrator, Subtractor, UnitDelay
-from ..planning import DomainTiming, ExecutionPlan
+from ..planning import compile_pipeline
 
 _CDC_MODES = {"zoh": 0, "latch": 0, "unit_delay": 1, "fifo": 2, "pulse": 3}
 _TEMPERATURE_SAMPLE = StructType("TemperatureSample", {"temperature": "f32", "valid": "bool"})
@@ -116,7 +117,7 @@ def _domain(name: str | None, spec: dict[str, Any], *, local: bool) -> bytes:
     return _optional_name(name) + _optional_name(spec.get("mode")) + pack("<B3f", flags, *values)
 
 
-def _scalar_boundary(plan: ExecutionPlan, domains: dict[str | None, int],
+def _scalar_boundary(plan: ExecutionTable, domains: dict[str | None, int],
                      inputs: dict[str, int], outputs: dict[str, int]) -> bytes:
     data = bytearray()
     for entry in plan.boundary_cdc:
@@ -134,7 +135,7 @@ def _scalar_boundary(plan: ExecutionPlan, domains: dict[str | None, int],
 
 
 def _graph(model: Pipeline) -> bytes:
-    plan = ExecutionPlan(model)
+    plan = compile_pipeline(model)
     if plan.routes:
         raise ValueError("Graph .csn supports CDC at the deployment boundary; local CDC needs table C export")
     if any(dtype != "f32" for dtype in plan.signal_types.values()):
@@ -152,7 +153,7 @@ def _graph(model: Pipeline) -> bytes:
     if max(len(domains), len(input_ids) + len(plan.calls), len(output_ids)) > 65535:
         raise ValueError("Graph .csn index exceeds 65535")
 
-    domain_data = b"".join(_domain(name, model.domains.get(name, {}), local=name in plan.domains)
+    domain_data = b"".join(_domain(name, plan.domain_configs.get(name, {}), local=name in plan.domains)
                            for name in domains)
     boundary_data = _scalar_boundary(plan, domain_ids, input_ids, output_ids)
 
@@ -176,7 +177,7 @@ def _graph(model: Pipeline) -> bytes:
             _block(domain_data) + _block(boundary_data) + _block(inputs) + _block(outputs) + calls)
 
 
-def _scalar_table(plan: ExecutionPlan) -> bytes:
+def _scalar_table(plan: ExecutionTable) -> bytes:
     model = plan.root
     if any(dtype != "f32" for dtype in plan.signal_types.values()):
         raise ValueError("Scalar .csn v4 requires f32 ports")
@@ -195,11 +196,13 @@ def _scalar_table(plan: ExecutionPlan) -> bytes:
     domain_data = bytearray()
     instructions = bytearray()
     for name in domains:
-        rows = [row for row in plan.instructions if row.domain == name]
-        domain_data += _domain(name, model.domains.get(name, {}),
-                               local=name in (plan.domains or (None,)))
+        schedule = plan.domain_steps.get(name)
+        rows = schedule.rows if schedule is not None else ()
+        domain_data += _domain(name, plan.domain_configs.get(name, {}),
+                               local=schedule is not None)
         domain_data += pack("<H", len(rows))
-        for row in rows:
+        for index in rows:
+            row = plan.instructions[index]
             node = row.node
             if not node.type_name or len(row.inputs) not in (1, 2) or len(row.outputs) != 1:
                 raise ValueError(f"No scalar C implementation for {row.path} ({node.type_name})")
@@ -230,7 +233,7 @@ def _scalar_table(plan: ExecutionPlan) -> bytes:
 
 
 def _temperature_graph(model: Pipeline) -> bytes:
-    plan = ExecutionPlan(model)
+    plan = compile_pipeline(model)
     if any(dtype != _TEMPERATURE_SAMPLE for dtype in plan.signal_types.values()):
         raise ValueError("Structured .csn v3 requires TemperatureSample ports (temperature: f32, valid: bool)")
     domains = dict.fromkeys((*model.domains, *plan.domains))
@@ -280,7 +283,7 @@ def _temperature_graph(model: Pipeline) -> bytes:
                          domain_ids[entry.producer_domain], domain_ids[entry.consumer_domain])
         channels += encode_temperature_sample(init) + _name(entry.source) + _name(entry.destination)
 
-    domain_data = b"".join(_domain(name, model.domains.get(name, {}), local=name in plan.domains)
+    domain_data = b"".join(_domain(name, plan.domain_configs.get(name, {}), local=name in plan.domains)
                            for name in domains)
     inputs = b"".join(_name(port) for port in model.input_ports)
     outputs = b"".join(_name(port) + pack("<H", slots[plan.outputs[port]]) for port in model.output_ports)
@@ -297,7 +300,7 @@ def export_node_schema(model: Pipeline, path: str | Path, *, table: bool = False
         payload = _temperature_graph(model)
     elif table or any(link.cdc for node in model.walk() if isinstance(node, Pipeline) for link in node.links) or any(
             type(node) in (Adder, Integrator, UnitDelay) for node in model.walk()):
-        payload = _scalar_table(ExecutionPlan(model))
+        payload = _scalar_table(compile_pipeline(model))
     elif (model.boundary_cdc or model.domains or model.unit is not None or
             any(node.domain is not None or len(node.input_ports) != 1 or len(node.output_ports) != 1
                 or not isinstance(node, Pipeline) and type(node) not in (PID, Gain)

@@ -10,7 +10,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .builder import TypeLookup, build_pipeline
+from .builder import build_pipeline
+from .models.build import TypeLookup
 from .export import collect_struct_types, operator_config
 from .models.schema import BoundaryCdc, CdcSpec, NodeSpec
 from .nodes import Node, Pipeline

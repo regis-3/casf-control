@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from math import isfinite
 
+from .models.operators import PIDState
 from .nodes import Node
 from .numeric import as_f32, f32, finite_f32
 
@@ -70,6 +71,18 @@ class Subtractor(Node):
         return f32(f32(left) - f32(right))
 
 
+class Multiplexer(Node):
+    """Select in1 when select is false and in2 when select is true."""
+
+    type_name = "Multiplexer"
+    input_ports = ("in1", "in2", "select")
+    input_types = {"in1": "f32", "in2": "f32", "select": "bool"}
+    output_ports = ("out",)
+
+    def step(self, in1: float, in2: float, select: bool, *, dt: float) -> float:  # type: ignore[override]
+        return f32(in2 if select else in1)
+
+
 def _symmetric_limit(value: float, limit: float) -> float:
     if not isfinite(value) or not isfinite(limit) or limit < 0:
         raise ValueError("Clamping requires a finite value and a finite nonnegative limit")
@@ -96,13 +109,6 @@ class Clamp(Node):
 
     def step(self, input: float, *, dt: float) -> float:  # type: ignore[override]
         return _symmetric_limit(f32(input), f32(self.limit))
-
-
-@dataclass(frozen=True)
-class PIDState:
-    integral: float
-    previous_error: float
-    derivative: float
 
 
 class PID(Node):

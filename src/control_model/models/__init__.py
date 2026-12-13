@@ -1,4 +1,4 @@
-"""Data records for model schemas, ports, links, and CDC."""
+"""Data records for schemas, signals, operator state, and compiled execution."""
 
 from .ports import PortType, Scalar, Signal, StructType
 from .schema import BoundaryCdc, CdcSpec, Link, NodeSpec

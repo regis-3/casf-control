@@ -6,7 +6,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .builder import TypeLookup, build_pipeline
+from .builder import build_pipeline
+from .models.build import TypeLookup
 from .models.schema import NodeSpec
 from .nodes import Pipeline
 from .schema_format import parse_json

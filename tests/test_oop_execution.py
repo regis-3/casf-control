@@ -1,6 +1,10 @@
 import unittest
 
-from control_model import Adder, ExecutionSession, Gain, Integrator, Node, Pipeline, TableExecutor
+from control_model import (
+    Adder, ExecutionSession, Gain, Integrator, Multiplexer, Node, Pipeline,
+    TableExecutor, UnitDelay, build_pipeline_signal_graph, build_tick_dag,
+    compile_pipeline, slice_unit,
+)
 
 
 def controller() -> Pipeline:
@@ -13,6 +17,69 @@ def controller() -> Pipeline:
 
 
 class OopExecutionTests(unittest.TestCase):
+    def test_tick_dag_keeps_delay_cdc_and_unit_placement_explicit(self):
+        root = Pipeline("root", {"x": "f32", "select": "bool"}, ("y",))
+        root.domains = {"fast": {}, "slow": {}}
+        consumer = Pipeline("consumer", {"sample": "f32", "select": "bool"}, ("y",))
+        consumer.domain, consumer.unit = "slow", "mcu"
+        consumer.add(Multiplexer("mux"), inputs={
+            "in1": "in.sample", "in2": "delay.out", "select": "in.select",
+        })
+        consumer.add(UnitDelay("delay", initial=1.0), inputs={"in": "mux.out"})
+        consumer.expose("y", "mux.out")
+        root.add(consumer)
+        root.add(producer := Gain("producer"), inputs={"in": "in.x"})
+        producer.domain, producer.unit = "fast", "host"
+        root.connect("producer.out", "consumer.sample", cdc={"type": "zoh"})
+        root.connect("in.select", "consumer.select")
+        root.expose("y", "consumer.y")
+
+        graph = build_pipeline_signal_graph(root)
+        dag = build_tick_dag(graph)
+        table = compile_pipeline(dag)
+        self.assertIs(table.dag, dag)
+        self.assertEqual(table.domain_steps["fast"].rows, (1,))
+        self.assertEqual(table.domain_steps["slow"].rows, (0, 2))
+        self.assertEqual([(call.path, call.domain, call.unit) for call in dag.calls], [
+            ("root.consumer.mux", "slow", "mcu"),
+            ("root.producer", "fast", "host"),
+            ("root.consumer.delay", "slow", "mcu"),
+        ])
+        route, = graph.routes
+        mux = dag.dependencies["root.consumer.mux"]
+        self.assertEqual(mux.model_inputs, ("in.select",))
+        self.assertEqual(mux.cdc_reads, (route.destination,))
+        self.assertEqual(mux.previous_outputs, ("root.consumer.delay.out",))
+        self.assertEqual(mux.same_tick_outputs, ())
+        self.assertEqual(dag.dependencies["root.consumer.delay"].same_tick_outputs,
+                         ("root.consumer.mux.out",))
+        incoming, = slice_unit(root, "mcu").boundary_cdc
+        outgoing, = slice_unit(root, "host").boundary_cdc
+        self.assertEqual((incoming.direction, outgoing.direction), ("input", "output"))
+        self.assertEqual((incoming.source, incoming.destination),
+                         (outgoing.source, outgoing.destination))
+
+        session = ExecutionSession(root)
+        executor = TableExecutor(session)
+        executor.step({"x": 4.0}, domain="fast")
+        self.assertEqual(executor.step({"select": False}, domain="slow")["y"], 4.0)
+        executor.step({"x": 8.0}, domain="fast")
+        checkpoint = session.snapshot()
+        self.assertEqual(executor.step({"select": True}, domain="slow")["y"], 4.0)
+        session.rewind(1)
+        self.assertEqual(session.snapshot(), checkpoint)
+        self.assertEqual(executor.step({"select": False}, domain="slow")["y"], 8.0)
+
+    def test_tick_dag_rejects_direct_cycle_after_port_resolution(self):
+        root = Pipeline("root", (), ())
+        root.add(Gain("a"), inputs={"in": "b.out"})
+        root.add(Gain("b"), inputs={"in": "a.out"})
+
+        graph = build_pipeline_signal_graph(root)
+        self.assertIsNone(graph.resolution_error)
+        with self.assertRaisesRegex(ValueError, "Cyclic direct links among root.a, root.b"):
+            build_tick_dag(graph)
+
     def test_table_uses_model_nodes_and_retains_named_diagnostics_on_rewind(self):
         pipeline = controller()
         session = ExecutionSession(pipeline)

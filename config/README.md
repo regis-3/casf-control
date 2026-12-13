@@ -6,6 +6,7 @@
 - `library/plants` — моделі об’єктів для SIL.
 - `library/sensors` — моделі датчиків для SIL.
 - `examples/thermal/thermal_sil.json` — повна модель термокамери для SIL.
+- `examples/thermal/thermal_sil.yaml` — анотований еквівалент для читання. Завантажувач використовує JSON.
 - `examples/thermal/thermal_controller_firmware.json` — один контролер для C-прошивки, без моделі камери.
 - `examples/pid_gain/controller.json` — ланцюжок PID → Gain.
 - `examples/temperature_sample/sampling.json` — структурований зразок через ZOH.

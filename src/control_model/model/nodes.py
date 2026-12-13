@@ -1,5 +1,6 @@
 """Compatibility imports for the previous model package layout."""
 
+from ..models.operators import PIDState
 from ..nodes import Node, Pipeline
 from ..operators import (
     PID,
@@ -7,7 +8,6 @@ from ..operators import (
     Clamp,
     Gain,
     Integrator,
-    PIDState,
     Subtractor,
     UnitDelay,
 )

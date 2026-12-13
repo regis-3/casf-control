@@ -2,7 +2,7 @@
 
 > `src/control_model` підтримує вузли зі станом, табличне Python-виконання, доменні такти та CDC (`zoh`, `unit_delay`, `fifo`, `pulse`). Тест `ThermalSil` звіряє Python, згенерований C і C після завантаження `.csn` в усіх чотирьох доменах.
 
-[English](README.md) · [Мануал розробника з діаграмами](docs/developer-guide.ua.md) · [Специфікація](docs/specification.ua.md)
+[English](README.md) · [Мануал розробника з діаграмами](docs/developer-guide.ua.md) · [Специфікація](docs/specification.ua.md) · [Архітектура й рефакторинг](docs/architecture-refactoring.ua.md)
 
 ## Ядро
 
@@ -33,10 +33,11 @@ export_node_schema(model, "build/pid_gain.csn")
 
 | Шлях | Вміст |
 | --- | --- |
-| `src/control_model/models/` | Структури даних для схем, зв’язків, портів і CDC |
+| `src/control_model/models/` | Структури даних для схем, сигналів, збирання, станів операторів, таблиці виконання та експорту C |
 | `loader.py`, `builder.py`, `export.py` | Пошук JSON, збірка дерева й експорт графа |
 | `src/control_model/` | Планування, табличне виконання, CDC і зрізи моделей |
-| `src/control_model/compiler/` | Виконавець C, шаблони Jinja та бінарні схеми |
+| `src/control_model/compiler/` | Генерація C, шаблони Jinja та бінарні схеми |
+| `runtime/` | Переносний виконавець і завантажувач схем C |
 | `config/` | Приклади моделей і бібліотека блоків |
 | `tests/` | Перевірки виконання та звірка траєкторій Python і C |
 
