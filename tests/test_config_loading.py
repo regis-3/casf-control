@@ -1,0 +1,334 @@
+import ctypes
+import json
+import math
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from control_model import (Adder, Clamp, ExecutionSession, Gain, Integrator,
+                           PID, Pipeline, Subtractor, TableExecutor, UnitDelay,
+                           deserialize_model, expanded_graph, export_node_schema, load_pipeline, serialize_model)
+
+
+CONFIG = Path(__file__).resolve().parents[1] / "config"
+TYPES = {cls.type_name: cls for cls in (Adder, Clamp, Gain, Integrator, PID, Subtractor, UnitDelay)}
+
+
+class PortValue(ctypes.Structure):
+    _fields_ = [("slot", ctypes.c_uint32), ("value", ctypes.c_float)]
+
+
+class ConfigLoadingTests(unittest.TestCase):
+    def _compile_c(self, session, harness=None):
+        build = tempfile.TemporaryDirectory()
+        self.addCleanup(build.cleanup)
+        header, source = session.export_c(build.name, "cs_test")
+        library = Path(build.name, "model.so")
+        runtime = sorted((source.parent / "runtime").glob("*.c"))
+        sources = [source]
+        if harness is not None:
+            extra = source.parent / "firmware.c"
+            extra.write_text(harness, encoding="utf-8")
+            sources.append(extra)
+        compiled = subprocess.run([
+            "cc", "-std=c11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-pedantic",
+            "-shared", "-fPIC", *map(str, sources + runtime), "-lm", "-o", str(library),
+        ], capture_output=True, text=True)
+        self.assertEqual(compiled.returncode, 0, compiled.stderr)
+        constants = {name: int(value) for name, value in re.findall(
+            r"^#define CS_TEST_(\w+) (\d+)u$", header.read_text(), re.MULTILINE
+        )}
+        c_model = ctypes.CDLL(str(library))
+        c_model.cs_test_init.argtypes = []
+        c_model.cs_test_init.restype = ctypes.c_bool
+        self.assertTrue(c_model.cs_test_init())
+        c_model.cs_test_step_io.restype = ctypes.c_bool
+        c_model.cs_test_step_io.argtypes = [ctypes.c_uint32, ctypes.c_float, ctypes.c_bool,
+                                            ctypes.POINTER(PortValue), ctypes.c_uint32,
+                                            ctypes.POINTER(PortValue), ctypes.c_uint32]
+        return c_model, constants
+
+    def test_energy_meter_runs_from_json(self):
+        model = load_pipeline(CONFIG / "examples/energy/energy_meter.json", resolve_type=TYPES.get)
+        graph = expanded_graph(model)
+        self.assertEqual({node["path"] for node in graph["nodes"]},
+                         {"EnergyMeter", "EnergyMeter.accumulate", "EnergyMeter.to_kj"})
+        session = ExecutionSession(model)
+        table = TableExecutor(session)
+        self.assertAlmostEqual(table.step({"power_w": 100.0}, 0.1)["energy_j"], 10.0)
+        self.assertAlmostEqual(table.step({"power_w": 100.0}, 0.1)["energy_kj"], 0.02)
+        self.assertAlmostEqual(model.children["accumulate"].value, 20.0)
+        session.rewind(1)
+        self.assertAlmostEqual(model.children["accumulate"].value, 10.0)
+
+    def test_thermal_sil_trajectory_matches_in_python_and_c(self):
+        path = CONFIG / "examples/thermal/thermal_sil.json"
+        model = load_pipeline(path, resolve_type=TYPES.get)
+        graph = expanded_graph(model)
+        paths = {node["path"] for node in graph["nodes"]}
+        self.assertIn("ThermalSil.controller.loop.pid", paths)
+        self.assertIn("ThermalSil.plant.temperature_state", paths)
+        self.assertEqual(len([link for link in graph["links"] if link["cdc"]]), 4)
+        self.assertEqual(model.children["controller"].unit, "controller_mcu")
+
+        session = ExecutionSession(model)
+        table = TableExecutor(session)
+
+        c_model, constants = self._compile_c(session, r"""
+#include "runtime/cs_nodes.h"
+#include "runtime/cs_schema_session.h"
+
+#define TARGET(value, descriptor) { .node = (CsNode *)&value, .type = &descriptor, .size = sizeof value }
+
+static CsGain command, heat, loss;
+static CsNode error, ambient_delta, net_heat;
+static CsPid pid;
+static CsClamp limit;
+static CsUnitDelay sample, held_temperature;
+static CsIntegrator temperature_state;
+static CsSchemaSession session;
+static CsInstruction instructions[11];
+static uint32_t domain_rows[11], inputs[2], outputs[4];
+static CsDomainDesc domains[4];
+static const char *names[17];
+static float pool[17], pending_pool[17];
+static CsCdcDesc channels[4];
+static CsCdcState states[4], pending_states[4];
+
+bool load_spi_schema(const uint8_t *data, size_t bytes) {
+    const CsNodeTarget targets[] = {
+        TARGET(command, cs_gain_type),
+        TARGET(error, cs_subtractor_type), TARGET(pid, cs_pid_type), TARGET(limit, cs_clamp_type),
+        TARGET(sample, cs_unit_delay_type),
+        TARGET(ambient_delta, cs_subtractor_type), TARGET(heat, cs_gain_type),
+        TARGET(loss, cs_gain_type), TARGET(net_heat, cs_subtractor_type),
+        TARGET(temperature_state, cs_integrator_type), TARGET(held_temperature, cs_unit_delay_type),
+    };
+    const CsSchemaStorage storage = {
+        .instructions = instructions, .domain_rows = domain_rows, .instruction_capacity = 11,
+        .domains = domains, .domain_capacity = 4,
+        .signal_names = names, .pool = pool, .pending_pool = pending_pool, .slot_capacity = 17,
+        .input_slots = inputs, .input_capacity = 2, .output_slots = outputs, .output_capacity = 4,
+        .channels = channels, .states = states, .pending_states = pending_states, .channel_capacity = 4,
+    };
+    if (!cs_schema_session_load(&session, data, bytes, targets, 11, &storage)) return false;
+    uint32_t slot;
+    return cs_schema_session_port(&session, false, "ambient", &slot) && slot == inputs[1] &&
+           cs_schema_session_port(&session, true, "temperature", &slot) &&
+           !cs_schema_session_port(&session, true, "missing", &slot);
+}
+
+bool run_spi_model(uint32_t domain, float dt, bool has_dt,
+                   const CsPortValue *inputs, uint32_t input_count,
+                   CsPortValue *outputs, uint32_t output_count) {
+    return cs_execution_session_step(&session.execution, domain, dt, has_dt,
+                                     inputs, input_count, outputs, output_count);
+}
+""")
+        self.assertEqual(constants["CDC_COUNT"], 4)
+        with tempfile.TemporaryDirectory() as directory:
+            payload = export_node_schema(model, Path(directory, "thermal.csn")).read_bytes()
+        self.assertEqual(payload[:4], b"CSN\x04")
+        data = ctypes.create_string_buffer(payload)
+        c_model.load_spi_schema.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        c_model.load_spi_schema.restype = ctypes.c_bool
+        self.assertFalse(c_model.load_spi_schema(data, len(payload) - 1))
+        self.assertTrue(c_model.load_spi_schema(data, len(payload)))
+        c_model.run_spi_model.argtypes = c_model.cs_test_step_io.argtypes
+        c_model.run_spi_model.restype = ctypes.c_bool
+
+        def step(domain, inputs):
+            frame = table.step(inputs, domain=domain)
+            names = tuple(frame)
+            c_inputs = (PortValue * len(inputs))(*(
+                PortValue(constants[f"IN_{name.upper()}"], value) for name, value in inputs.items()
+            ))
+            c_outputs = (PortValue * len(names))(*(
+                PortValue(constants[f"OUT_{name.upper()}"], 0.0) for name in names
+            ))
+            domain_id = constants[f"DOMAIN_{domain.upper()}"]
+            for run in (c_model.cs_test_step_io, c_model.run_spi_model):
+                self.assertTrue(run(domain_id, 0.0, False, c_inputs, len(c_inputs), c_outputs, len(c_outputs)),
+                                (run.__name__, tick, domain))
+                for name, actual in zip(names, c_outputs):
+                    self.assertEqual(actual.value, frame[name], (run.__name__, tick, domain, name))
+            return frame
+
+        commands = {0: 26.0, 100: 24.0, 200: 21.0}
+        checkpoints = {}
+        for tick in range(301):
+            if tick in commands:
+                step("command_irq", {"setpoint": commands[tick]})
+            if tick % 5 == 0:
+                step("control_10hz", {})
+            if tick % 2 == 0:
+                step("sensor_25hz", {})
+            frame = step("plant_50hz", {"ambient": 20.0 if tick < 150 else 19.0})
+            if tick in (0, 2, 4, 5, 100, 200, 300):
+                checkpoints[tick] = frame
+
+        self.assertEqual(session.tick, 516)
+        snapshot = session.snapshot()
+        self.assertIn("ThermalSil.controller.loop.pid", snapshot["node_paths"])
+        self.assertAlmostEqual(snapshot["signals"]["ThermalSil.plant.temperature_state.out"],
+                               checkpoints[300]["temperature"])
+        self.assertEqual(checkpoints[0]["heater"], 1.0)
+        self.assertAlmostEqual(checkpoints[0]["temperature"], 21.994, delta=1e-5)
+        self.assertEqual(checkpoints[2]["measured"], 22.0)
+        self.assertAlmostEqual(checkpoints[4]["measured"], 21.988018, delta=1e-5)
+        self.assertGreater(checkpoints[5]["temperature"], checkpoints[4]["temperature"])
+        self.assertAlmostEqual(checkpoints[100]["heater"], -0.610241774, delta=1e-5)
+        self.assertEqual(checkpoints[200]["heater"], -1.0)
+        self.assertAlmostEqual(checkpoints[300]["temperature"], 21.048131969, delta=1e-5)
+
+    def test_failed_tick_preserves_fifo_input_and_named_signals(self):
+        model = Pipeline("filter", inputs=("sample", "bias"), outputs=("raw", "filtered"))
+        model.domains = {"producer": {"dt": 0.0}, "consumer": {"dt": 0.5, "min_dt": 0.25}}
+        producer = Gain("producer")
+        producer.domain = "producer"
+        model.add(producer, inputs={"in": "in.sample"})
+        reader = Gain("reader")
+        reader.domain = "consumer"
+        model.add(reader)
+        model.connect("producer.out", "reader.in", cdc={"type": "fifo", "capacity": 2})
+
+        accumulator = Integrator("accumulate")
+        accumulator.domain = "consumer"
+        model.add(accumulator, inputs={"in": "reader.out"})
+        result = Adder("result")
+        result.domain = "consumer"
+        model.add(result, inputs={"in1": "accumulate.out", "in2": "in.bias"})
+        model.expose("raw", "reader.out")
+        model.expose("filtered", "result.out")
+        session = ExecutionSession(model)
+        table = TableExecutor(session)
+        c_model, constants = self._compile_c(session)
+
+        class Fault(ctypes.Structure):
+            _fields_ = [("status", ctypes.c_int), ("domain", ctypes.c_char_p),
+                        ("node", ctypes.c_char_p), ("signal", ctypes.c_char_p)]
+
+        c_model.cs_test_last_fault.restype = Fault
+        c_model.cs_test_tick.restype = ctypes.c_uint32
+        c_model.cs_test_read_signal.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_float)]
+        c_model.cs_test_read_signal.restype = ctypes.c_bool
+
+        def c_step(domain, frame, *, dt=None):
+            inputs = (PortValue * len(frame))(*(
+                PortValue(constants[f"IN_{name.upper()}"], value) for name, value in frame.items()
+            ))
+            outputs = (PortValue * 2)(PortValue(constants["OUT_RAW"], -123.0),
+                                      PortValue(constants["OUT_FILTERED"], -123.0))
+            output_count = 2 if domain == "consumer" else 0
+            ok = c_model.cs_test_step_io(constants[f"DOMAIN_{domain.upper()}"],
+                                         0.0 if dt is None else dt, dt is not None,
+                                         inputs, len(inputs), outputs, output_count)
+            return ok, tuple(output.value for output in outputs[:output_count])
+
+        self.assertEqual(c_step("consumer", {}), (False, (-123.0, -123.0)))
+        with self.assertRaises(ValueError):
+            table.step({}, domain="consumer")
+        self.assertEqual(c_step("consumer", {"bias": 0.0}), (True, (0.0, 0.0)))
+        self.assertEqual(table.step({"bias": 0.0}, domain="consumer"), {"raw": 0.0, "filtered": 0.0})
+        for sample in (2e38, 4.0):
+            self.assertTrue(c_step("producer", {"sample": sample})[0])
+            table.step({"sample": sample}, domain="producer")
+
+        saved = session.snapshot()
+        for dt in (-1.0, float("nan"), float("inf")):
+            self.assertEqual(c_step("consumer", {}, dt=dt), (False, (-123.0, -123.0)))
+            with self.assertRaises(ValueError):
+                table.step({}, dt, domain="consumer")
+
+        self.assertEqual(c_step("consumer", {"bias": 3e38}), (False, (-123.0, -123.0)))
+        fault = c_model.cs_test_last_fault()
+        self.assertEqual((fault.domain, fault.node, fault.signal),
+                         (b"consumer", b"filter.result", b"filter.result.out"))
+        with self.assertRaises(ValueError):
+            table.step({"bias": 3e38}, domain="consumer")
+        self.assertEqual(session.snapshot(), saved)
+        self.assertEqual(c_model.cs_test_tick(), session.tick)
+        value = ctypes.c_float(-1.0)
+        self.assertTrue(c_model.cs_test_read_signal(b"in.bias", ctypes.byref(value)))
+        self.assertEqual(value.value, 0.0)
+        self.assertTrue(c_model.cs_test_read_signal(b"filter.accumulate.out", ctypes.byref(value)))
+        self.assertEqual(value.value, 0.0)
+
+        for dt, expected_raw in ((None, ctypes.c_float(2e38).value), (0.125, 4.0)):
+            expected = table.step({}, dt, domain="consumer")
+            self.assertEqual(expected["raw"], expected_raw)
+            self.assertEqual(c_step("consumer", {}, dt=dt), (True, (expected_raw, expected["filtered"])))
+        self.assertEqual(c_model.cs_test_tick(), session.tick)
+
+    def test_pid_state_and_derivative_agree_in_python_and_c(self):
+        model = Pipeline("controller", inputs=("error",), outputs=("command",))
+        model.add(PID("pid", kp=1, ki=0.5, kd=0.25, i_limit=0.25, d_tau=0.5,
+                      initial_integral=0.125, initial_previous_error=1), inputs={"in": "in.error"})
+        model.add(Gain("amp", k=2.0), inputs={"in": "pid.out"})
+        model.expose("command", "amp.out")
+        restored = deserialize_model(serialize_model(model), resolve_type=TYPES.get)
+        table = TableExecutor(ExecutionSession(restored))
+        c_model, constants = self._compile_c(ExecutionSession(model))
+
+        class Params(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_float) for name in ("kp", "ki", "kd", "i_limit", "d_tau")]
+
+        class State(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_float) for name in ("integral", "previous_error", "derivative")]
+
+        c_pid = c_model.cs_pid_step
+        c_pid.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.POINTER(Params), ctypes.POINTER(State)]
+        c_pid.restype = ctypes.c_float
+        params = Params(1, 0.5, 0.25, 0.25, 0.5)
+        state = State(0.125, 1, 0)
+
+        def c_command(error, dt):
+            c_input = PortValue(constants["IN_ERROR"], error)
+            c_output = PortValue(constants["OUT_COMMAND"], 0)
+            ok = c_model.cs_test_step_io(
+                constants["DOMAIN_DEFAULT"], dt, True, ctypes.byref(c_input), 1, ctypes.byref(c_output), 1
+            )
+            return ok, c_output.value
+
+        for error, dt, expected in [(1, 0.5, 1.25), (3, 0.5, 3.75), (2, 0, 2.75), (-1, 0.5, -1.75)]:
+            with self.subTest(error=error, dt=dt):
+                if error == -1:
+                    # PID computes a pending state, then Gain overflows.
+                    self.assertFalse(c_command(2e38, 2.0)[0])
+                self.assertEqual(table.step({"error": error}, dt)["command"], 2 * expected)
+                self.assertEqual(c_command(error, dt), (True, 2 * expected))
+                self.assertEqual(c_pid(error, dt, ctypes.byref(params), ctypes.byref(state)), expected)
+                self.assertEqual(restored.children["pid"].snapshot(), {
+                    "integral": state.integral, "previous_error": state.previous_error,
+                    "derivative": state.derivative,
+                })
+        previous = bytes(state)
+        self.assertTrue(math.isnan(c_pid(float("nan"), 0.5, ctypes.byref(params), ctypes.byref(state))))
+        self.assertEqual(bytes(state), previous)
+        c_model.cs_test_reset.argtypes = []
+        c_model.cs_test_reset.restype = None
+        c_model.cs_test_reset()
+        self.assertEqual(c_command(1, 0.5), (True, 2.5))
+
+    def test_library_composite_expands_with_parameter_overrides(self):
+        schema = {
+            "id": "Root", "in": {"error": "f32"}, "out": {"command": "f32"},
+            "nodes": [{"id": "controller", "type": "ParallelPI",
+                       "params": {"p.k": 2.0, "i.gain": 0.5}}],
+            "links": [{"from": "in.error", "to": "controller.error"},
+                      {"from": "controller.command", "to": "out.command"}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "root.json"
+            path.write_text(json.dumps(schema), encoding="utf-8")
+            model = load_pipeline(path, resolve_type=TYPES.get, search_paths=(CONFIG / "library",))
+        paths = {item["path"] for item in expanded_graph(model)["nodes"]}
+        self.assertIn("Root.controller.i", paths)
+        session = ExecutionSession(model)
+        self.assertAlmostEqual(TableExecutor(session).step({"error": 2.0}, 0.1)["command"], 4.1, places=6)
+
+
+if __name__ == "__main__":
+    unittest.main()

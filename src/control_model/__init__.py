@@ -1,28 +1,47 @@
-"""Functional control models, compilation, and deterministic execution.
+"""Public API for building, running, and exporting control models.
 
-Subpackages are imported only when their public names are requested, so importing
-the pure model definitions does not initialize the compiler or execution engine.
+Load or build a Pipeline, bind it to an ExecutionSession, and advance one
+domain at a time with TableExecutor. The model can also be exported for C.
 """
 
-from importlib import import_module
+from .builder import build_pipeline
+from .compiler.node_schema import encode_temperature_sample, export_node_schema
+from .execution import ExecutionSession, TableExecutor
+from .export import expanded_graph
+from .loader import load_pipeline
+from .models import BoundaryCdc, CdcSpec, Link, NodeSpec, StructType
+from .nodes import Node, Pipeline
+from .operators import PID, Adder, Clamp, Gain, Integrator, Subtractor, UnitDelay
+from .partition import slice_unit
+from .planning import ExecutionPlan, Instruction
+from .serialization import deserialize_model, save_model, serialize_model
 
-
-_EXPORTS = {
-    **dict.fromkeys(("BlockSchema", "DirectStepFn", "Domain", "Link", "Node"), "model"),
-    **dict.fromkeys(("GraphCompilationError", "Instruction", "NodeFlattener", "SchemaCompiler",
-                     "SlicedModel", "SymbolTable"), "compiler"),
-    **dict.fromkeys(("CdcChannel", "DirectRunner", "ExecutableRow", "FifoChannel", "Index",
-                     "OPS", "OpSpec", "Pipeline", "PoolStepFn", "PulseChannel", "TableRow",
-                     "TableRunner", "UnitDelayChannel", "ZohChannel", "create_cdc", "register_op"), "execution"),
-}
-
-__all__ = list(_EXPORTS)
-
-
-def __getattr__(name: str):
-    subpackage = _EXPORTS.get(name)
-    if subpackage is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(import_module(f".{subpackage}", __name__), name)
-    globals()[name] = value
-    return value
+__all__ = [
+    "PID",
+    "Adder",
+    "BoundaryCdc",
+    "CdcSpec",
+    "Clamp",
+    "ExecutionPlan",
+    "ExecutionSession",
+    "Gain",
+    "Instruction",
+    "Integrator",
+    "Link",
+    "Node",
+    "NodeSpec",
+    "Pipeline",
+    "StructType",
+    "Subtractor",
+    "TableExecutor",
+    "UnitDelay",
+    "build_pipeline",
+    "deserialize_model",
+    "encode_temperature_sample",
+    "expanded_graph",
+    "export_node_schema",
+    "load_pipeline",
+    "save_model",
+    "serialize_model",
+    "slice_unit",
+]

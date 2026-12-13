@@ -1,0 +1,35 @@
+{
+  "id": "GimbalLogic",
+  "imports": [
+    "buses/imu_raw_bus.json",
+    "blocks/cascade_axis_ctrl.json"
+  ],
+  "children": [
+    { "id": "imu_chip",    "type": "ImuSpiDriver",  "ports": { "out": { "raw": "ImuRawBus" } } },
+    { "id": "joy_can",     "type": "CanReceiver",   "ports": { "out": { "yaw_rate": "f32", "pitch_rate": "f32" } } },
+    { "id": "pitch_enc",   "type": "EncoderDriver", "ports": { "out": { "angle": "f32" } } },
+    { "id": "yaw_motor",   "type": "MotorDriver",   "ports": { "in":  { "torque": "f32" } } },
+    { "id": "pitch_motor", "type": "MotorDriver",   "ports": { "in":  { "torque": "f32" } } },
+
+    {
+      "id": "math_core",
+      "kind": "boundary",
+      "children": [
+        { "id": "zero_const", "type": "ConstSource", "params": { "val": 0.0 } },
+        { "id": "yaw_ctrl",   "type": "CascadeAxisController" },
+        { "id": "pitch_ctrl", "type": "CascadeAxisController", "params": { "pid_v3.kp": 9.8, "pid_v2.kp": 1.6 } }
+      ]
+    }
+  ],
+  "links": [
+    { "from": "joy_can.yaw_rate",   "to": "yaw_ctrl.r_joy" },
+    { "from": "imu_chip.raw.gz",    "to": "yaw_ctrl.w_imu" },
+    { "from": "pitch_enc.angle",    "to": "yaw_ctrl.theta_pitch" },
+    { "from": "yaw_ctrl.cmd",       "to": "yaw_motor.torque" },
+
+    { "from": "joy_can.pitch_rate", "to": "pitch_ctrl.r_joy" },
+    { "from": "imu_chip.raw.gy",    "to": "pitch_ctrl.w_imu" },
+    { "from": "zero_const.val",     "to": "pitch_ctrl.theta_pitch" },
+    { "from": "pitch_ctrl.cmd",     "to": "pitch_motor.torque" }
+  ]
+}

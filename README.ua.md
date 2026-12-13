@@ -1,69 +1,47 @@
 # casf-control
 
-[English](README.md) · [Український мануал](docs/manual/ua/manual.ua.md) · [English manual](docs/manual/eng/manual.md)
+> `src/control_model` підтримує вузли зі станом, табличне Python-виконання, доменні такти та CDC (`zoh`, `unit_delay`, `fifo`, `pulse`). Тест `ThermalSil` звіряє Python, згенерований C і C після завантаження `.csn` в усіх чотирьох доменах.
 
-`CASF` — назва ширшого проєкту. Цей репозиторій розвиває `control_model` як **інструмент роботи з функціональними моделями керування**: описати схему, перевірити її, виконати й дослідити в Python, порівняти результат із C та експортувати статичне C-представлення. STM32 — один із можливих споживачів експорту. Математичні операції у C є статичними; генератор записує лише таблиці й пам’ять конкретної моделі.
+[English](README.md) · [Мануал розробника з діаграмами](docs/developer-guide.ua.md) · [Специфікація](docs/specification.ua.md)
 
-```mermaid
-flowchart LR
-    A[JSON-схема] --> B[Валідація та компіляція]
-    B --> P[Незмінний план]
-    P --> S[Python-виконання і симуляція]
-    P --> G[Експорт C-таблиць]
-    G --> C[Спільний C-виконавець]
-    S --> T[Тести та порівняння траєкторій]
-    C --> T
-    C -. за потреби .-> H[Застосунок або плата]
+## Ядро
+
+З кореня репозиторію виконайте `python3 -m pip install -e .`, щоб встановити пакет і залежності.
+
+`Pipeline` є вузлом і володіє дочірніми вузлами та зв’язками. Кожен `Node` має `parent` і `children`. PID тримає свій стан у власному екземплярі. Застосунок вирішує, які типи можна створити з JSON.
+
+```python
+from control_model import ExecutionSession, Gain, PID, TableExecutor, export_node_schema, load_pipeline
+
+types = {"PID": PID, "Gain": Gain}
+model = load_pipeline("config/examples/pid_gain/controller.json", resolve_type=types.get)
+
+for node in model.walk():
+    print(node.path)
+
+session = ExecutionSession(model)
+executor = TableExecutor(session)
+print(executor.step({"error": 1.0}, dt=0.5))
+export_node_schema(model, "build/pid_gain.csn")
 ```
+
+`executor.signal_names[slot]` показує ім’я сигналу за номером слота. У `session.snapshot()` значення зберігаються в `signals` під іменами, а `node_paths` містить повні шляхи вузлів. Події кроків вузлів містять `node`, `input_signals` і `output_signals` разом зі значеннями.
+
+`export_node_schema()` записує байти схеми PID і Gain. Прошивка завантажує їх у заздалегідь оголошені C-вузли. Для повного `ThermalSil` можна завантажити `.csn` v4 або зібрати таблиці з `session.export_c()`. Обидва шляхи використовують один C-виконавець. [Формат схеми та приклад для C](docs/model-serialization.ua.md#дерево-pid-і-gain-у-c).
 
 ## Структура
 
-| Шлях | Відповідальність |
+| Шлях | Вміст |
 | --- | --- |
-| `src/control_model/model/` | Чисті визначення вузлів, зв’язків, доменів і параметрів |
-| `src/control_model/compiler/` | Розріз межі, перевірка й розгортання схеми, генерація C-таблиць |
-| `src/control_model/compiler/templates/` | Шаблони заголовка та C-оболонки згенерованого плану |
-| `src/control_model/cli.py` | Команди перевірки, перегляду, запуску сценарію та експорту C |
-| `src/control_model/execution/` | Незмінний `CompiledPlan`, змінний `ExecutionState`, Python-оператори, CDC і виконавці |
-| `c_runtime/` | Спільні C-оператори, CDC і виконавець статичного плану |
-| `src/control_model/simulation/` | Загальний планувальник, події, запис стану й телеметрія |
-| `tests/` | Перевірка семантики й відповідності Python/C |
-| `config/library/` | Повторно використовувані схеми контролерів, об’єктів і датчиків |
-| `config/examples/thermal/` | Повна SIL-модель термокамери й окрема схема контролера для прошивки |
-| `config/examples/energy/` | Нова незалежна модель лічильника енергії для перевірки формату й мануалу |
-| `config/scenarios/` | Явні JSON-послідовності викликів доменів для CLI |
-| `stm32cube/thermal_controller/` | Приклад вводу/виводу плати та окремий адаптер з одним власником моделі й чергою з IRQ |
-| `outdated/` | Історичні ідеї, схеми й кейси для вибіркового використання |
-
-[Український мануал](docs/manual/ua/manual.ua.md) пояснює такти, CDC, знімки стану, генерацію C та підключення до STM32Cube. [Специфікація](docs/specification.ua.md) містить вимоги й обмеження.
-
-[Аудит `outdated/`](docs/migration-audit.ua.md) показує, які історичні ідеї й кейси вже перевірені; повне перенесення старого проєкту не є ціллю цього інструмента.
-
-Перевірка з кореня репозиторію:
+| `src/control_model/models/` | Структури даних для схем, зв’язків, портів і CDC |
+| `loader.py`, `builder.py`, `export.py` | Пошук JSON, збірка дерева й експорт графа |
+| `src/control_model/` | Планування, табличне виконання, CDC і зрізи моделей |
+| `src/control_model/compiler/` | Виконавець C, шаблони Jinja та бінарні схеми |
+| `config/` | Приклади моделей і бібліотека блоків |
+| `tests/` | Перевірки виконання та звірка траєкторій Python і C |
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-Основні команди CLI (після `python3 -m pip install -e .` доступна також команда `control-model`):
-
-```bash
-PYTHONPATH=src python3 -m control_model validate ThermalSil --schemas config/library config/examples/thermal
-PYTHONPATH=src python3 -m control_model inspect ThermalSil --schemas config/library config/examples/thermal
-PYTHONPATH=src python3 -m control_model run ThermalSil --schemas config/library config/examples/thermal --scenario config/scenarios/thermal_quick.json
-PYTHONPATH=src python3 -m control_model run ThermalSil --schemas config/library config/examples/thermal --scenario config/scenarios/thermal_quick.json --format table
-PYTHONPATH=src python3 -m control_model export-c ThermalControllerFirmware --schemas config/library config/examples/thermal --out build/thermal_controller --symbol thermal_controller
-```
-
-Перевірка очікувань, табличний звіт і збереження запуску описані в [частині мануалу про CLI](docs/manual/ua/manual-cli.ua.md). Мануал тепер має окремі частини для моделі, виконання, інтеграції та CLI.
-
-Нову модель можна перевірити за [форматом схеми](docs/manual/ua/manual-model.ua.md) та [сценарію](docs/manual/ua/manual-cli.ua.md): `PYTHONPATH=src python3 -m control_model run EnergyMeter --schemas config/examples/energy --scenario config/scenarios/energy_meter_quick.json --format table`.
-
-Приклад термокамери й експорт таблиці C:
-
-```bash
-PYTHONPATH=src python3 src/examples/demo.py
-PYTHONPATH=src python3 src/examples/demo.py --export-c /tmp/thermal-generated
-```
-
-Історичні конфігурації гімбала зберігаються окремо в локальному `config/local/gimbal/`, який ігнорується Git.
+[Поточний TODO](docs/TODO.ua.md) · [Документація попередньої реалізації](outdated/docs/)

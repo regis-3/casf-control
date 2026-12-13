@@ -1,0 +1,54 @@
+# configs/system/unicorn_controller_v2/hardware.yaml
+board_id: "UNICORN_CONTROLLER_V2"
+sysclk_hz: 512000000
+
+# --- Активне L1 Hardware Binding (використовується C-Engine в main.c) ---
+devices:
+  - id: "IMU_1"
+    kind: "ICM20602"
+    bus: 1          # SPI1
+    port: "GPIOE"
+    pin: 8
+
+  - id: "IMU_2"
+    kind: "ICM20602"
+    bus: 1          # SPI1
+    port: "GPIOE"
+    pin: 9
+
+  - id: "IMU_3"
+    kind: "ICM20602"
+    bus: 1          # SPI1
+    port: "GPIOE"
+    pin: 10
+
+  - id: "IMU_4"
+    kind: "ICM20602"
+    bus: 1          # SPI1
+    port: "GPIOE"
+    pin: 11
+
+# --- Закоментовано під майбутній Python Code-Generator (CubeMX / HAL Binding) ---
+# mcu_target: "STM32H723VGT6"
+# system_node:
+#   id: "BOARD"
+#   kind: "CONTAINER"
+#   nodes:
+#     - id: "IMU_1"
+#       device_type: "ICM20602"
+#       driver_name: "Icm20602Driver"
+#       target_binding:
+#         bus_ref: "SPI1"
+#         dma_stream: "DMA1_Stream1"
+#         pins:
+#           cs: { port: "GPIOE", pin: 8, mode: "OUTPUT_PP", pull: "PULLUP" }
+#           int1: { port: "GPIOB", pin: 0, mode: "EXTI", trigger: "RISING" }
+#
+#     - id: "SINGLE_BOARD_COMPUTER"
+#       kind: "HOST_CONTROLLER"
+#       driver_name: "SbcSpiSlaveDriver"
+#       target_binding:
+#         bus_ref: "SPI4"
+#         dma_stream: "DMA1_Stream3"
+#         pins:
+#           nss: { port: "GPIOE", pin: 4, mode: "ALT_FUNC_PP" }

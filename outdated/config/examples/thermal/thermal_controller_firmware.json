@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "id": "ThermalControllerFirmware",
+  "domains": {
+    "control_10hz": {"mode": "periodic", "dt": 0.1, "max_dt": 0.2}
+  },
+  "in": {"target": "f32", "measurement": "f32"},
+  "out": {"heater": "f32"},
+  "nodes": [
+    {"id": "controller", "type": "ThermalController", "domain": "control_10hz",
+     "params": {"loop.pid.kp": 0.9}}
+  ],
+  "links": [
+    {"from": "in.target", "to": "controller.target"},
+    {"from": "in.measurement", "to": "controller.measurement"},
+    {"from": "controller.heater", "to": "out.heater"}
+  ]
+}

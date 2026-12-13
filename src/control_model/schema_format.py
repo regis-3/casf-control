@@ -1,0 +1,185 @@
+"""Parse model JSON and decode it into schema records.
+
+The parser rejects duplicate keys and non-finite numbers. The decoder checks
+field names, ports, links, and nested nodes before the loader builds a tree.
+"""
+
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from typing import Any
+
+from .models.ports import StructType, is_name
+from .models.schema import CdcSpec, Link, NodeSpec
+
+_NODE_FIELDS = {
+    "id", "type", "types", "domain", "unit", "params", "state_init",
+    "in", "out", "ports", "nodes", "children", "links", "domains",
+}
+
+
+def parse_json(text: str, label: str) -> dict[str, Any]:
+    def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate JSON key {key!r}")
+            result[key] = value
+        return result
+
+    def reject_nonfinite(token: str) -> Any:
+        raise ValueError(f"JSON number {token} must be a finite number")
+
+    data = json.loads(text, object_pairs_hook=unique_keys, parse_constant=reject_nonfinite)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object in {label}")
+    return data
+
+
+def _object(value: Any, label: str, allowed: set[str] | None = None) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be an object")
+    if allowed is not None:
+        unknown = value.keys() - allowed
+        if unknown:
+            raise ValueError(f"{label} has unknown fields: {sorted(unknown)}")
+    return value
+
+
+def _name(value: Any, label: str) -> str:
+    if not is_name(value):
+        raise ValueError(f"{label} must be a non-empty name without dots or surrounding spaces")
+    return value
+
+
+def _ports(value: Any, label: str) -> dict[str, str]:
+    ports = _object(value, label)
+    for name, dtype in ports.items():
+        _name(name, f"{label} port")
+        if not isinstance(dtype, str):
+            raise ValueError(f"{label}.{name} type must be a string")
+    return dict(ports)
+
+
+def _fields(value: Any, label: str) -> dict[str, Any]:
+    fields = _object(value, label)
+    if any(not isinstance(key, str) or not key for key in fields):
+        raise ValueError(f"{label} must be an object with non-empty string keys")
+    return deepcopy(fields)
+
+
+def _domains(value: Any, label: str) -> dict[str, Any]:
+    domains = _object(value, label)
+    for name, domain_cfg in domains.items():
+        _name(name, f"{label} domain")
+        item_label = f"{label}.{name}"
+        spec = _object(domain_cfg, item_label, {"mode", "dt", "min_dt", "max_dt"})
+        if "mode" in spec and not isinstance(spec["mode"], str):
+            raise ValueError(f"{item_label}.mode must be a string")
+        for field in ("dt", "min_dt", "max_dt"):
+            if field in spec and (isinstance(spec[field], bool) or
+                                  not isinstance(spec[field], (int, float))):
+                raise ValueError(f"{item_label}.{field} must be a number")
+    return deepcopy(domains)
+
+
+def _link(raw: Any, label: str) -> Link:
+    item = _object(raw, label, {"from", "to", "cdc", "interface", "delay", "init"})
+    for field in ("from", "to"):
+        if not isinstance(item.get(field), str) or not item[field]:
+            raise ValueError(f"{label}.{field} must be a non-empty endpoint")
+    cdc_forms = item.keys() & {"cdc", "interface", "delay"}
+    if len(cdc_forms) > 1:
+        raise ValueError(f"{label} must use only one CDC form")
+    form = next(iter(cdc_forms), None)
+    if "init" in item and form != "delay":
+        raise ValueError(f"{label}.init requires delay")
+
+    try:
+        cdc = _link_cdc(item, form) if form is not None else None
+    except ValueError as exc:
+        raise ValueError(f"{label}: {exc}") from exc
+    return Link(item["from"], item["to"], cdc)
+
+
+def _link_cdc(item: dict[str, Any], form: str) -> CdcSpec | None:
+    """Normalize link syntax before CdcSpec validates the channel values."""
+    raw = item[form]
+    if form == "delay":
+        if type(raw) is not int or raw < 1:
+            raise ValueError("delay must be a positive integer")
+        initial = item.get("init")
+        if "init" in item and initial is None:
+            raise ValueError("delay init must be a sample")
+        if raw == 1:
+            return CdcSpec("unit_delay", init=initial)
+        return CdcSpec("fifo", init=initial, capacity=raw)
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return CdcSpec(raw)
+    fields = _object(raw, "cdc")
+    # Only omission uses the defaults for these fields in JSON.
+    if "init" in fields and fields["init"] is None:
+        raise ValueError("CDC init must be a sample")
+    if "capacity" in fields and fields["capacity"] is None:
+        raise ValueError("CDC capacity must be a positive integer")
+    return CdcSpec.from_mapping(fields)
+
+
+def _children(item: dict[str, Any], label: str, spec_type: type[NodeSpec]) -> tuple[NodeSpec, ...] | None:
+    if "nodes" in item and "children" in item:
+        raise ValueError(f"{label} cannot contain both nodes and children")
+    if "nodes" not in item and "children" not in item:
+        return None
+    children = item.get("nodes", item.get("children"))
+    if not isinstance(children, list):
+        raise ValueError(f"{label}.nodes must be an array")
+    decoded: dict[str, NodeSpec] = {}
+    for index, child in enumerate(children):
+        child_label = f"{label}.nodes[{index}]"
+        spec = _node(_object(child, child_label, _NODE_FIELDS), child_label, spec_type)
+        if spec.id in decoded:
+            raise ValueError(f"{label} has duplicate node ID {spec.id!r}")
+        decoded[spec.id] = spec
+    return tuple(decoded.values())
+
+
+def _node(item: dict[str, Any], label: str, spec_type: type[NodeSpec]) -> NodeSpec:
+    node_id = _name(item.get("id"), f"{label}.id")
+    for field in ("type", "domain", "unit"):
+        if field in item:
+            _name(item[field], f"{label}.{field}")
+
+    ports = item
+    if "ports" in item:
+        if "in" in item or "out" in item:
+            raise ValueError(f"{label} cannot mix ports with in/out")
+        ports = _object(item["ports"], f"{label}.ports", {"in", "out"})
+    links = item.get("links", [])
+    if not isinstance(links, list):
+        raise ValueError(f"{label}.links must be an array")
+
+    return spec_type(
+        id=node_id,
+        type=item.get("type"),
+        domain=item.get("domain"),
+        unit=item.get("unit"),
+        inputs=_ports(ports.get("in", {}), f"{label}.in"),
+        outputs=_ports(ports.get("out", {}), f"{label}.out"),
+        params=_fields(item.get("params", {}), f"{label}.params"),
+        state_init=_fields(item.get("state_init", {}), f"{label}.state_init"),
+        domains=_domains(item.get("domains", {}), f"{label}.domains"),
+        types={name: StructType(name, fields)
+               for name, fields in _object(item.get("types", {}), f"{label}.types").items()},
+        nodes=_children(item, label, spec_type),
+        links=tuple(_link(link, f"{label}.links[{i}]") for i, link in enumerate(links)),
+    )
+
+
+def decode_schema(raw: Any, spec_type: type[NodeSpec]) -> NodeSpec:
+    root = _object(raw, "schema", _NODE_FIELDS | {"version"})
+    if "version" in root and (type(root["version"]) is not int or root["version"] != 1):
+        raise ValueError("schema.version must be 1")
+    return _node(root, "schema", spec_type)

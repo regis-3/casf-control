@@ -1,0 +1,156 @@
+/* Generated from the control model execution plan.
+ * The tables bind node objects and CDC routes to signal slots.
+ * The public entry points use the shared C session to run one domain.
+ */
+#include "{{ symbol }}_pipeline.h"
+#include "runtime/cs_nodes.h"
+
+{% macro array(type, name, items, zero='0') -%}
+static const {{ type }} {{ name }}[] = {
+{% for item in items %}
+    {{ caller(item) }},
+{% else %}
+    {{ zero }},
+{% endfor %}
+};
+{%- endmacro %}
+{% macro span(prefix, group) -%}
+.{{ prefix }}_offset = {{ group.offset }}u, .{{ prefix }}_count = {{ group.count }}u
+{%- endmacro %}
+
+static float pool[{{ [1, layout.signal_names | length] | max }}];
+static float pending_pool[{{ [1, layout.signal_names | length] | max }}];
+{% for row in layout.rows %}
+static {{ row.node.type.struct }} {{ row.node.name }} = {
+{% if row.node.type.struct == 'CsNode' %}
+    .id = {{ row.id | c_string }}, .type = &{{ row.node.type.descriptor }},
+{% else %}
+    .node = {.id = {{ row.id | c_string }}, .type = &{{ row.node.type.descriptor }}},
+{% endif %}
+}; /* {{ row.path | c_comment }} */
+{% endfor %}
+
+{% call(row) array('CsInstruction', 'instructions', layout.rows, '{0}') %}
+{
+        .path = {{ row.path | c_string }},
+        .node = &{{ row.node.name }}{{ '' if row.node.type.struct == 'CsNode' else '.node' }},
+        .inputs = { {% for slot in row.inputs %}{{ slot }}u{{ ', ' if not loop.last }}{% endfor %} },
+        .input_count = {{ row.inputs | length }}u,
+        .output = {{ row.output }}u,
+    }
+{%- endcall %}
+
+{% call(domain) array('CsDomainDesc', 'domains', layout.domains, '{0}') %}
+{
+        .name = {{ domain.name | c_string }},
+        {{ span('row', domain.rows) }},
+        .default_dt = {{ (domain.default_dt or 0.0) | c_float }},
+        .min_dt = {{ domain.min_dt | c_float }},
+        .max_dt = {{ domain.max_dt | c_float }},
+        .has_default_dt = {{ 0 if domain.default_dt is none else 1 }}u,
+    }
+{%- endcall %}
+
+{% call(channel) array('CsCdcDesc', 'channels', layout.channels, '{0}') %}
+{
+        /* {{ channel.path | c_comment }} */
+        .mode = {{ channel.mode }},
+        .src_slot = {{ channel.src_slot }}u,
+        .dst_slot = {{ channel.dst_slot }}u,
+        .producer_domain = {{ channel.producer_domain }}u,
+        .consumer_domain = {{ channel.consumer_domain }}u,
+        .fifo_offset = {{ channel.fifo_offset }}u,
+        .fifo_capacity = {{ channel.fifo_capacity }}u,
+        .init = {{ channel.init | c_float }},
+    }
+{%- endcall %}
+
+
+{% call(row) array('uint32_t', 'domain_rows', layout.domain_rows) %}{{ row }}u{% endcall %}
+
+
+{% call(value) array('CsFloatField', 'config', layout.config, '{0}') %}
+{.value = &{{ value.target }}, .initial = {{ value.initial | c_float }}{% if value.nonnegative %}, .nonnegative = true{% endif %}}
+{%- endcall %}
+
+{% call(value) array('CsFloatField', 'node_initial_state', layout.node_initial_state, '{0}') %}
+{.value = &{{ value.target }}, .initial = {{ value.initial | c_float }}}
+{%- endcall %}
+
+{% call(slot) array('uint32_t', 'input_slots', layout.inputs.values()) %}{{ slot }}u{% endcall %}
+
+{% call(slot) array('uint32_t', 'output_slots', layout.outputs.values()) %}{{ slot }}u{% endcall %}
+
+static const char *const signal_names[] = {
+{% for name in layout.signal_names %}
+    {{ name | c_string }},
+{% else %}
+    NULL,
+{% endfor %}
+};
+
+static const CsExecutionPlan plan = {
+    .rows = instructions,
+    .signal_names = signal_names,
+    .row_count = {{ layout.rows | length }}u,
+    .domain_rows = domain_rows,
+    .domains = domains,
+    .domain_count = {{ layout.domains | length }}u,
+    .config = config,
+    .config_count = {{ layout.config | length }}u,
+    .node_initial_state = node_initial_state,
+    .node_state_count = {{ layout.node_initial_state | length }}u,
+    .input_slots = input_slots,
+    .input_count = {{ layout.inputs | length }}u,
+    .output_slots = output_slots,
+    .output_count = {{ layout.outputs | length }}u,
+    .pool_size = {{ layout.signal_names | length }}u,
+};
+
+static CsCdcState cdc_state[{{ [1, layout.channels | length] | max }}];
+static CsCdcState pending_channels[{{ [1, layout.channels | length] | max }}];
+static float fifo[{{ [1, layout.fifo_size] | max }}];
+
+static CsExecutionSession runtime = {
+    .plan = &plan,
+    .pool = pool,
+    .pending_pool = pending_pool,
+    .pending_channels = pending_channels,
+    .cdc = {
+        .descs = channels,
+        .states = cdc_state,
+        .channel_count = {{ layout.channels | length }}u,
+        .fifo = fifo,
+        .fifo_size = {{ layout.fifo_size }}u,
+        .pool = pool,
+        .pool_size = {{ layout.signal_names | length }}u,
+        .domain_count = {{ layout.domains | length }}u,
+    },
+};
+
+bool {{ symbol }}_init(void) {
+    return cs_execution_session_init(&runtime);
+}
+
+void {{ symbol }}_reset(void) {
+    cs_execution_session_reset(&runtime);
+}
+
+bool {{ symbol }}_step_io(uint32_t domain, float dt, bool has_dt,
+                         const CsPortValue *inputs, uint32_t input_count,
+                         CsPortValue *outputs, uint32_t output_count) {
+    return cs_execution_session_step(&runtime, domain, dt, has_dt,
+                                     inputs, input_count, outputs, output_count);
+}
+
+uint32_t {{ symbol }}_tick(void) {
+    return runtime.tick;
+}
+
+CsTickFault {{ symbol }}_last_fault(void) {
+    return runtime.fault;
+}
+
+bool {{ symbol }}_read_signal(const char *name, float *value) {
+    return cs_execution_session_read_signal(&runtime, name, value);
+}

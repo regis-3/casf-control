@@ -1,236 +1,237 @@
-"""Generate static C pipeline data; operator implementations remain in c_runtime/control_model_ops.c."""
+"""Render an execution plan as static C tables and storage.
+
+Map instructions and channels to C descriptors, then render the source and
+header with Jinja. The generated entry points delegate each tick to the
+portable C runtime copied alongside the model.
+"""
 
 from __future__ import annotations
 
-import math
 import re
 import struct
-from pathlib import Path
+from dataclasses import dataclass
 from importlib.resources import files
-from string import Template
-from typing import TYPE_CHECKING, Dict, List, Tuple
+from pathlib import Path
 
-from ..execution.operators import OPS
+from jinja2 import Environment, PackageLoader, StrictUndefined
 
-if TYPE_CHECKING:
-    from ..execution.pipeline import CompiledPlan, Pipeline
+from ..export import operator_config
+from ..numeric import finite_f32
+from ..operators import PID, Adder, Clamp, Gain, Integrator, Subtractor, UnitDelay
+from ..planning import ExecutionPlan
 
-
-C_OP_ENUM = {
-    "ConstSource": "CONTROL_MODEL_OP_CONST_SOURCE",
-    "Integrator": "CONTROL_MODEL_OP_INTEGRATOR",
-    "KinematicsCos": "CONTROL_MODEL_OP_KINEMATICS_COS",
-    "PID_Advanced": "CONTROL_MODEL_OP_PID_ADVANCED",
-    "PID_Basic": "CONTROL_MODEL_OP_PID_BASIC",
-    "Subtractor": "CONTROL_MODEL_OP_SUBTRACTOR",
-    "Clamp": "CONTROL_MODEL_OP_CLAMP",
-    "MotorInertia1D": "CONTROL_MODEL_OP_MOTOR_INERTIA_1D",
-    "Gain": "CONTROL_MODEL_OP_GAIN",
-    "Mux2": "CONTROL_MODEL_OP_MUX2",
-    "ZOH": "CONTROL_MODEL_OP_ZOH",
-    "UnitDelay": "CONTROL_MODEL_OP_UNIT_DELAY",
-    "Adder": "CONTROL_MODEL_OP_ADDER",
-    "Multiplier": "CONTROL_MODEL_OP_MULTIPLIER",
-    "Divider": "CONTROL_MODEL_OP_DIVIDER",
-    "LPF": "CONTROL_MODEL_OP_LPF",
-    "Derivative": "CONTROL_MODEL_OP_DERIVATIVE",
-    "RateLimiter": "CONTROL_MODEL_OP_RATE_LIMITER",
-    "Deadband": "CONTROL_MODEL_OP_DEADBAND",
-    "SaturateAsym": "CONTROL_MODEL_OP_SATURATE_ASYM",
+_ARTIFACT_VERSION = 9
+_UINT32_MAX = 2**32 - 1
+_CDC_MODES = {
+    "zoh": "CS_CDC_ZOH",
+    "latch": "CS_CDC_ZOH",
+    "unit_delay": "CS_CDC_UNIT_DELAY",
+    "fifo": "CS_CDC_FIFO",
+    "pulse": "CS_CDC_PULSE",
 }
 
 
-def _op_info(op_type: str) -> Tuple[str, int, int, int, int]:
-    spec = OPS[op_type]
-    return (
-        C_OP_ENUM[op_type],
-        len(spec.in_ports),
-        len(spec.out_ports),
-        len(spec.cfg_ports),
-        len(spec.state_ports),
+@dataclass(frozen=True)
+class SlotGroup:
+    offset: int
+    count: int
+
+
+@dataclass(frozen=True)
+class CNodeType:
+    struct: str
+    descriptor: str
+    param_prefix: str = ""
+
+
+_NODE_TYPES = {
+    PID: CNodeType("CsPid", "cs_pid_type", "params."),
+    Gain: CNodeType("CsGain", "cs_gain_type"),
+    Adder: CNodeType("CsNode", "cs_adder_type"),
+    Clamp: CNodeType("CsClamp", "cs_clamp_type"),
+    Integrator: CNodeType("CsIntegrator", "cs_integrator_type"),
+    Subtractor: CNodeType("CsNode", "cs_subtractor_type"),
+    UnitDelay: CNodeType("CsUnitDelay", "cs_unit_delay_type"),
+}
+
+@dataclass(frozen=True)
+class CNode:
+    name: str
+    type: CNodeType
+
+
+@dataclass(frozen=True)
+class InitialValue:
+    target: str
+    initial: float
+    nonnegative: bool = False
+
+
+@dataclass(frozen=True)
+class OperatorRow:
+    path: str
+    id: str
+    node: CNode
+    inputs: tuple[int, ...]
+    output: int
+
+@dataclass(frozen=True)
+class DomainRow:
+    name: str
+    rows: SlotGroup
+    default_dt: float | None
+    min_dt: float
+    max_dt: float
+
+
+@dataclass(frozen=True)
+class ChannelRow:
+    path: str
+    mode: str
+    src_slot: int
+    dst_slot: int
+    producer_domain: int
+    consumer_domain: int
+    fifo_offset: int
+    fifo_capacity: int
+    init: float
+
+
+@dataclass(frozen=True)
+class CLayout:
+    rows: list[OperatorRow]
+    domain_rows: list[int]
+    domains: list[DomainRow]
+    config: list[InitialValue]
+    node_initial_state: list[InitialValue]
+    inputs: dict[str, int]
+    outputs: dict[str, int]
+    channels: list[ChannelRow]
+    fifo_size: int
+    signal_names: tuple[str, ...]
+
+
+def _append_group(table: list[int], entries: list[int]) -> SlotGroup:
+    group = SlotGroup(offset=len(table), count=len(entries))
+    table.extend(entries)
+    return group
+
+
+def _layout(plan: ExecutionPlan) -> CLayout:
+    for name, dtype in plan.signal_types.items():
+        if dtype != "f32":
+            raise ValueError(f"C export requires f32 ports, got {dtype!r} at {name!r}")
+
+    signal_slots = plan.signal_slots
+    rows: list[OperatorRow] = []
+    config: list[InitialValue] = []
+    node_initial_state: list[InitialValue] = []
+    for call in plan.instructions:
+        node = call.node
+        node_type = _NODE_TYPES.get(type(node))
+        if node_type is None or not 1 <= len(call.inputs) <= 2 or len(call.outputs) != 1:
+            raise ValueError(f"No C implementation for {call.path} ({node.type_name})")
+        native = CNode(f"node_{len(rows)}", node_type)
+        params, state = operator_config(node)
+        for name, value in params.items():
+            target = f"{native.name}.{node_type.param_prefix}{name}"
+            config.append(InitialValue(target, finite_f32(value, f"{call.path}.{name}"),
+                                       name in node.nonnegative_parameters))
+        for name, initial_value in state.items():
+            value = finite_f32(initial_value, f"{call.path}.{name} initial state")
+            node_initial_state.append(InitialValue(f"{native.name}.state.{name}", value))
+        rows.append(OperatorRow(call.path, node.id, native, call.inputs, call.outputs[0]))
+
+    domain_rows: list[int] = []
+    domains: list[DomainRow] = []
+    domain_ids = {name: index for index, name in enumerate(plan.domains or (None,))}
+    for domain in domain_ids:
+        timing = plan.timing[domain]
+        indices = [index for index, call in enumerate(plan.instructions) if call.domain == domain]
+        domains.append(DomainRow(domain or "default", _append_group(domain_rows, indices),
+                                 timing.default_dt, timing.min_dt, timing.max_dt))
+
+    channels: list[ChannelRow] = []
+    fifo_size = 0
+    for route in plan.routes:
+        spec = route.config
+        capacity = (spec.capacity or 8) if spec.type == "fifo" else 0
+        if fifo_size + capacity > _UINT32_MAX:
+            raise ValueError("CDC FIFO storage exceeds the C slot range")
+        channels.append(ChannelRow(
+            path=route.id,
+            mode=_CDC_MODES[spec.type],
+            src_slot=signal_slots[route.source],
+            dst_slot=signal_slots[route.destination],
+            producer_domain=domain_ids[route.producer],
+            consumer_domain=domain_ids[route.consumer],
+            fifo_offset=fifo_size,
+            fifo_capacity=capacity,
+            init=finite_f32(0.0 if spec.init is None else spec.init, route.id),
+        ))
+        fifo_size += capacity
+    return CLayout(
+        rows=rows, domain_rows=domain_rows, domains=domains,
+        config=config, node_initial_state=node_initial_state,
+        inputs={port: signal_slots[f"in.{port}"] for port in plan.root.input_ports},
+        outputs={port: signal_slots[signal] for port, signal in plan.outputs.items()},
+        channels=channels, fifo_size=fifo_size, signal_names=plan.names,
     )
 
 
-C_ARTIFACT_VERSION = 4
+def _constants(layout: CLayout) -> dict[str, int]:
+    constants: dict[str, int] = {"CDC_COUNT": len(layout.channels)}
+    groups = (
+        ("DOMAIN", [(domain.name, index) for index, domain in enumerate(layout.domains)]),
+        ("IN", layout.inputs.items()),
+        ("OUT", layout.outputs.items()),
+    )
+    for prefix, entries in groups:
+        for name, value in entries:
+            label = re.sub(r"[^A-Za-z0-9_]", "_", name).upper()
+            key = f"{prefix}_{label}"
+            if key in constants:
+                raise ValueError(f"Duplicate generated C constant {key!r}")
+            constants[key] = value
+    return constants
 
 
-def _render_template(name: str, values: Dict[str, object]) -> str:
-    template = files("control_model.compiler").joinpath("templates", name).read_text(encoding="utf-8")
-    return Template(template).substitute(values)
-
-
-def _f32(value: float) -> str:
-    value = float(value)
-    if not math.isfinite(value):
-        raise ValueError("C float initializer must be finite")
-    try:
-        rounded = struct.unpack("f", struct.pack("f", value))[0]
-    except OverflowError as exc:
-        raise ValueError("C float initializer is out of range") from exc
+def _c_float(value: float) -> str:
+    rounded = struct.unpack("f", struct.pack("f", value))[0]
     return rounded.hex() + "f"
 
 
-def _array(type_name: str, name: str, values: List[str]) -> str:
-    entries = ",\n    ".join(values or ["0"])
-    return f"static const {type_name} {name}[{max(1, len(values))}] = {{\n    {entries}\n}};"
+def _comment(text: str) -> str:
+    return " ".join(text.split()).replace("*/", "* /")
 
 
-def _macro_part(value: str) -> str:
-    part = re.sub(r"[^A-Za-z0-9_]", "_", value).upper().strip("_")
-    if not part:
-        raise ValueError(f"Cannot form a C macro from {value!r}")
-    return part
+def _c_string(value: str) -> str:
+    return '"' + "".join(chr(byte) if 32 <= byte <= 126 and byte not in b'"\\?'
+                         else f"\\{byte:03o}" for byte in value.encode("utf-8")) + '"'
 
 
-def export_pipeline_c(pipeline: CompiledPlan | Pipeline, directory: str | Path, symbol: str = "generated_model") -> Tuple[Path, Path]:
-    """Write one generated header and translation unit containing only model data."""
-    from ..execution.pipeline import Pipeline
-
-    plan = pipeline.plan if isinstance(pipeline, Pipeline) else pipeline
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", symbol):
-        raise ValueError("symbol must be a valid ASCII C identifier")
-    if symbol == "control_model":
-        raise ValueError("symbol 'control_model' conflicts with the shared C runtime header")
-    layout = plan.cdc_static_layout()
-    domains = list(plan.indices)
-    slots: List[int] = []
-    next_state_count = 0
-    row_values: List[str] = []
-    for row in plan.table:
-        if row.op_type not in C_OP_ENUM or row.op_type not in OPS:
-            raise ValueError(f"No static C operator for {row.op_type!r} at {row.path!r}")
-        op, ni, no, nc, ns = _op_info(row.op_type)
-        counts = tuple(map(len, (row.in_slots, row.out_slots, row.cfg_slots, row.state_slots)))
-        if counts != (ni, no, nc, ns):
-            raise ValueError(f"C operator port count mismatch at {row.path!r}: {counts}")
-        offsets = []
-        for group in (row.in_slots, row.out_slots, row.cfg_slots, row.state_slots):
-            offsets.append(len(slots))
-            slots.extend(group)
-        row_values.append("{" + ", ".join((
-            op, f"{offsets[0]}u", f"{ni}u", f"{offsets[1]}u", f"{no}u",
-            f"{offsets[2]}u", f"{nc}u", f"{offsets[3]}u", f"{ns}u",
-            f"{next_state_count}u",
-        )) + "}")
-        next_state_count += ns
-
-    domain_rows: List[int] = []
-    domain_values: List[str] = []
-    for name in domains:
-        index = plan.indices[name]
-        spec = index.spec
-        row_offset = len(domain_rows)
-        domain_rows.extend(index.row_indices)
-        default_dt = spec.dt if spec is not None else None
-        min_dt = spec.min_dt if spec is not None else 0.0
-        max_dt = spec.max_dt if spec is not None else 0.1
-        if min_dt > max_dt:
-            raise ValueError(f"Invalid dt bounds for domain {name!r}")
-        domain_values.append("{" + ", ".join((
-            f"{row_offset}u", f"{len(index.row_indices)}u", _f32(default_dt or 0.0),
-            _f32(min_dt), _f32(max_dt), f"{int(default_dt is not None)}u",
-        )) + "}")
-
-    cdc_values = ["{" + ", ".join((
-        f"{item['mode']}u", f"{item['src_slot']}u", f"{item['dst_slot']}u",
-        f"{item['producer_domain']}u", f"{item['consumer_domain']}u",
-        f"{item['fifo_offset']}u", f"{item['fifo_capacity']}u", _f32(item["init"]),
-    )) + "}" for item in layout["channels"]]
-    init_values = [_f32(plan.init_values.get(i, 0.0)) for i in range(layout["pool_size"])]
-    config_slots = list(plan.cfg_slot_names.values())
-    top_outputs = list(plan.top_out_ports.values())
-    input_slots = sorted({slot for index in plan.indices.values() for slot in index.in_ports.values()})
-    output_slots = sorted({*top_outputs, *(slot for index in plan.indices.values() for slot in index.out_ports.values())})
-
-    upper = symbol.upper()
-    sizes = {
-        "ROW_COUNT": len(row_values), "SLOT_COUNT": len(slots),
-        "DOMAIN_ROW_COUNT": len(domain_rows), "DOMAIN_COUNT": len(domains),
-        "POOL_SIZE": layout["pool_size"], "NEXT_STATE_COUNT": next_state_count,
-        "CONFIG_COUNT": len(config_slots), "TOP_OUTPUT_COUNT": len(top_outputs),
-        "INPUT_COUNT": len(input_slots), "OUTPUT_COUNT": len(output_slots),
-        "CDC_CHANNEL_COUNT": layout["channel_count"], "FIFO_SIZE": layout["fifo_size"],
+def export_c(plan: ExecutionPlan, directory: str | Path, symbol: str = "cs_model") -> tuple[Path, Path]:
+    """Write model C tables and the portable runtime needed to compile them."""
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", symbol) or symbol.lower() in {"cs", "cs_pipeline"}:
+        raise ValueError("Expected a C identifier distinct from the shared runtime")
+    layout = _layout(plan)
+    context = {
+        "symbol": symbol, "prefix": symbol.upper(), "layout": layout,
+        "constants": _constants(layout), "artifact_version": _ARTIFACT_VERSION,
     }
-    reserved_macros = {
-        f"{upper}_PIPELINE_H",
-        f"{upper}_ARTIFACT_VERSION",
-        f"{upper}_RAM_OBJECT_BYTES",
-        f"{upper}_FLASH_OBJECT_BYTES",
-        *(f"{upper}_{name}" for name in sizes),
-    }
-    macros: Dict[str, int] = {}
-    for name, domain_id in layout["domains"].items():
-        macro = f"{upper}_DOMAIN_{_macro_part(name)}"
-        if macro in macros or macro in reserved_macros:
-            raise ValueError(f"C macro collision: {macro}")
-        macros[macro] = domain_id
-    for domain_name, index in plan.indices.items():
-        for direction, ports in (("IN", index.in_ports), ("OUT", index.out_ports)):
-            for port_name, slot in ports.items():
-                macro = f"{upper}_{direction}_{_macro_part(domain_name)}_{_macro_part(port_name)}"
-                if macro in macros or macro in reserved_macros:
-                    raise ValueError(f"C macro collision: {macro}")
-                macros[macro] = slot
-    for config_id, path in enumerate(plan.cfg_slot_names):
-        macro = f"{upper}_CONFIG_{_macro_part(path)}"
-        if macro in macros or macro in reserved_macros:
-            raise ValueError(f"C macro collision: {macro}")
-        macros[macro] = config_id
-    macro_lines = "\n".join(f"#define {name} {value}u" for name, value in macros.items())
-    size_lines = "\n".join(f"#define {upper}_{name} {value}u" for name, value in sizes.items())
-    ram_bytes = " + ".join((
-        f"sizeof(float) * {max(1, sizes['POOL_SIZE'])}u",
-        f"sizeof(float) * {max(1, sizes['NEXT_STATE_COUNT'])}u",
-        f"sizeof(ControlModelCdcState) * {max(1, sizes['CDC_CHANNEL_COUNT'])}u",
-        f"sizeof(float) * {max(1, sizes['FIFO_SIZE'])}u",
-        "sizeof(ControlModelPipeline)",
-    ))
-    flash_bytes = " + ".join((
-        f"sizeof(float) * {max(1, sizes['POOL_SIZE'])}u",
-        f"sizeof(uint32_t) * {max(1, sizes['SLOT_COUNT'])}u",
-        f"sizeof(ControlModelOpRow) * {max(1, sizes['ROW_COUNT'])}u",
-        f"sizeof(uint32_t) * {max(1, sizes['DOMAIN_ROW_COUNT'])}u",
-        f"sizeof(ControlModelDomainDesc) * {max(1, sizes['DOMAIN_COUNT'])}u",
-        f"sizeof(uint32_t) * {max(1, sizes['CONFIG_COUNT'])}u",
-        f"sizeof(uint32_t) * {max(1, sizes['TOP_OUTPUT_COUNT'])}u",
-        f"sizeof(uint32_t) * {max(1, sizes['INPUT_COUNT'])}u",
-        f"sizeof(uint32_t) * {max(1, sizes['OUTPUT_COUNT'])}u",
-        f"sizeof(ControlModelCdcDesc) * {max(1, sizes['CDC_CHANNEL_COUNT'])}u",
-        "sizeof(ControlModelPipelinePlan)",
-    ))
-    guard = f"{upper}_PIPELINE_H"
-    header = _render_template("pipeline.h.tpl", {
-        "guard": guard, "upper": upper, "symbol": symbol,
-        "artifact_version": C_ARTIFACT_VERSION, "size_lines": size_lines,
-        "ram_bytes": ram_bytes, "flash_bytes": flash_bytes, "macro_lines": macro_lines,
-    })
-    arrays = "\n\n".join([
-        _array("float", f"{symbol}_initial", init_values),
-        _array("uint32_t", f"{symbol}_slots", [f"{value}u" for value in slots]),
-        _array("ControlModelOpRow", f"{symbol}_rows", row_values),
-        _array("uint32_t", f"{symbol}_domain_rows", [f"{value}u" for value in domain_rows]),
-        _array("ControlModelDomainDesc", f"{symbol}_domains", domain_values),
-        _array("uint32_t", f"{symbol}_config_slots", [f"{value}u" for value in config_slots]),
-        _array("uint32_t", f"{symbol}_top_outputs", [f"{value}u" for value in top_outputs]),
-        _array("uint32_t", f"{symbol}_input_slots", [f"{value}u" for value in input_slots]),
-        _array("uint32_t", f"{symbol}_output_slots", [f"{value}u" for value in output_slots]),
-        _array("ControlModelCdcDesc", f"{symbol}_cdc_desc", cdc_values),
-    ])
-    source = _render_template("pipeline.c.tpl", {
-        "symbol": symbol, "arrays": arrays,
-        "pool_capacity": max(1, layout["pool_size"]),
-        "next_capacity": max(1, next_state_count),
-        "cdc_capacity": max(1, layout["channel_count"]),
-        "fifo_capacity": max(1, layout["fifo_size"]),
-        "row_count": len(row_values), "slot_count": len(slots),
-        "domain_count": len(domains), "config_count": len(config_slots),
-        "top_output_count": len(top_outputs), "input_count": len(input_slots),
-        "output_count": len(output_slots), "pool_size": layout["pool_size"],
-        "next_state_count": next_state_count, "cdc_count": layout["channel_count"],
-        "fifo_size": layout["fifo_size"],
-    })
+    env = Environment(loader=PackageLoader("control_model.compiler", "templates"),
+                      undefined=StrictUndefined, autoescape=False,
+                      trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+    env.filters.update(c_float=_c_float, c_comment=_comment, c_string=_c_string)
+    header = env.get_template("pipeline.h.j2").render(context)
+    source = env.get_template("pipeline.c.j2").render(context)
+
     output = Path(directory)
-    output.mkdir(parents=True, exist_ok=True)
+    runtime = output / "runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    for resource in files("control_model.compiler").joinpath("runtime").iterdir():
+        if resource.name.endswith((".c", ".h")):
+            (runtime / resource.name).write_bytes(resource.read_bytes())
     header_path = output / f"{symbol}_pipeline.h"
     source_path = output / f"{symbol}_pipeline.c"
     header_path.write_text(header, encoding="utf-8")

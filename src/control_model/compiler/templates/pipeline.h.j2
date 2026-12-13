@@ -1,0 +1,28 @@
+/* Generated from the control model execution plan.
+ * Use the domain and port constants with step_io.
+ * Use read_signal and last_fault to inspect the running model.
+ */
+#ifndef {{ prefix }}_PIPELINE_H
+#define {{ prefix }}_PIPELINE_H
+
+#include "runtime/cs_pipeline.h"
+
+#if CS_C_ARTIFACT_VERSION != {{ artifact_version }}u
+#error "Generated model requires a matching cs_pipeline runtime"
+#endif
+
+{% for name, value in constants.items() %}
+#define {{ prefix }}_{{ name }} {{ value }}u
+{% endfor %}
+
+bool {{ symbol }}_init(void);
+void {{ symbol }}_reset(void);
+bool {{ symbol }}_step_io(uint32_t domain, float dt, bool has_dt,
+                         const CsPortValue *inputs, uint32_t input_count,
+                         CsPortValue *outputs, uint32_t output_count);
+
+uint32_t {{ symbol }}_tick(void);
+CsTickFault {{ symbol }}_last_fault(void);
+bool {{ symbol }}_read_signal(const char *name, float *value);
+
+#endif

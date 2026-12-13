@@ -17,6 +17,7 @@ vendor/
 # ==========================================
 # Build Outputs & Caches
 # ==========================================
+__pycache__/
 dist/
 build/
 out/
@@ -120,4 +121,4 @@ $RECYCLE.BIN/
 
 
 config/local/
-outdated
+outdated/config/local/

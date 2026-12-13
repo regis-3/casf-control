@@ -1,0 +1,9 @@
+{
+  "project": "GimbalFirmware",
+  "sources": [
+    "file://./stdlib",
+    "file://./gimbal_blocks",
+    "bundle://./prebuilt/vendor_sensors.bundle.json"
+  ],
+  "entry_system": "GimbalSystem"
+}

@@ -1,0 +1,125 @@
+"""Build executable node trees from decoded schemas and composite templates."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+from .models.ports import StructType
+from .models.schema import NodeSpec
+from .nodes import Node, Pipeline
+from .partition import slice_unit
+
+TypeLookup = Callable[[str], type[Node] | None]
+
+
+@dataclass(frozen=True)
+class _BuildContext:
+    resolve_type: TypeLookup
+    library: Mapping[str, NodeSpec]
+    stack: tuple[str, ...] = ()
+    domain: str | None = None
+    unit: str | None = None
+    types: Mapping[str, StructType] = field(default_factory=dict)
+
+
+def _override_children(children: tuple[NodeSpec, ...], overrides: Mapping[str, Any]) -> tuple[NodeSpec, ...]:
+    by_id = {child.id: child for child in children}
+    for path, value in overrides.items():
+        name, separator, parameter_path = path.partition(".")
+        if not separator or name not in by_id or not parameter_path:
+            raise ValueError(f"Unknown composite parameter {path!r}")
+        child = by_id[name]
+        by_id[name] = replace(child, params={**child.params, parameter_path: value})
+    return tuple(by_id[child.id] for child in children)
+
+
+def _build_operator(spec: NodeSpec, type_name: str, resolve_type: TypeLookup) -> Node:
+    operator = resolve_type(type_name)
+    if operator is None:
+        raise ValueError(f"Unknown node type {type_name!r} for {spec.id!r}")
+
+    params = dict(spec.params)
+    state = dict(spec.state_init)
+    for alias, state_key in operator.initial_aliases.items():
+        if alias in params:
+            state.setdefault(state_key, params.pop(alias))
+    unknown_params = params.keys() - set(operator.parameter_names)
+    unknown_state = state.keys() - operator.initial_fields.keys()
+    if unknown_params:
+        raise ValueError(f"Unknown parameters for {type_name}: {sorted(unknown_params)}")
+    if unknown_state:
+        raise ValueError(f"Unknown state for {type_name}: {sorted(unknown_state)}")
+    initial = {operator.initial_fields[field]: value for field, value in state.items()}
+    node = operator(spec.id, **params, **initial)
+    if node.type_name != type_name:
+        node.type_name = type_name
+    return node
+
+
+def _check_connections(node: Pipeline) -> None:
+    destinations = {link.destination for link in node.links}
+    for child in node.children.values():
+        for port in child.input_ports:
+            if f"{child.id}.{port}" not in destinations:
+                raise ValueError(f"Unconnected input {node.id}.{child.id}.{port}")
+    for port in node.output_ports:
+        if f"out.{port}" not in destinations:
+            raise ValueError(f"Unconnected output {node.id}.{port}")
+
+
+def _build(spec: NodeSpec, context: _BuildContext) -> Node:
+    type_name = spec.type
+    base = context.library.get(type_name) if type_name is not None else None
+    if type_name is not None and spec.nodes is None and base is None:
+        node = _build_operator(spec, type_name, context.resolve_type)
+        node.domain, node.unit = spec.domain or context.domain, spec.unit or context.unit
+        return node
+
+    stack = context.stack
+    if type_name is not None:
+        if type_name in stack:
+            raise ValueError(f"Cyclic composite type: {' -> '.join((*stack, type_name))}")
+        stack = (*stack, type_name)
+    base = base or spec
+    children, links = base.nodes or (), base.links
+    if base is not spec:
+        children += spec.nodes or ()
+        links += spec.links
+    overrides = {**base.params, **spec.params}
+    if overrides:
+        children = _override_children(children, overrides)
+
+    available_types = dict(context.types)
+    for dtype in (*base.types.values(), *spec.types.values()):
+        if available_types.setdefault(dtype.name, dtype) != dtype:
+            raise ValueError(f"Conflicting definitions of signal type {dtype.name!r}")
+    inputs = {port: available_types.get(name, name) for port, name in {**base.inputs, **spec.inputs}.items()}
+    outputs = {port: available_types.get(name, name) for port, name in {**base.outputs, **spec.outputs}.items()}
+    node = Pipeline(spec.id, inputs, outputs)
+    node.type_name = type_name or spec.id
+    node.domain = spec.domain or base.domain or context.domain
+    node.unit = spec.unit or base.unit or context.unit
+    node.domains.update(deepcopy(base.domains))
+    child_context = replace(context, stack=stack, domain=node.domain, unit=node.unit, types=available_types)
+    for child in children:
+        node.add(_build(child, child_context))
+    for link in links:
+        node.connect(link.source, link.destination, cdc=link.cdc)
+    _check_connections(node)
+    return node
+
+
+def build_pipeline(spec: NodeSpec, *, resolve_type: TypeLookup,
+                   library: Mapping[str, NodeSpec] | None = None,
+                   target_unit: str | None = None) -> Pipeline:
+    """Instantiate a tree. The application resolves leaf types or returns None."""
+    schemas = {**(library or {}), spec.id: spec}
+    model = _build(spec, _BuildContext(resolve_type, schemas))
+    if not isinstance(model, Pipeline):
+        raise ValueError("Root schema must be a pipeline")
+    if target_unit is not None:
+        return slice_unit(model, target_unit)
+    return model

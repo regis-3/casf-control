@@ -1,64 +1,40 @@
 # casf-control
 
-`CASF` is the wider project name. This repository develops `control_model` as a **working tool for functional control models**: describe and validate a graph, run and inspect it in Python, compare its behavior with C, and export a static C representation. STM32 is one possible consumer of that export. C operator implementations are static; generation writes only the tables and storage for a particular model.
+Build functional control models in Python, run them one domain at a time, and export them for C. The same ThermalSil trajectory is tested in Python, generated C, and C loaded from a binary schema.
 
-```mermaid
-flowchart LR
-    A[JSON schema] --> B[Validate and compile]
-    B --> P[Immutable plan]
-    P --> S[Python execution and simulation]
-    P --> G[Export C tables]
-    G --> C[Shared C executor]
-    S --> T[Tests and trajectory comparison]
-    C --> T
-    C -. optional .-> H[Application or board]
+[Українська версія](README.ua.md) · [Developer guide with diagrams (Ukrainian)](docs/developer-guide.ua.md) · [Specification](docs/specification.md)
+
+## Run PID → Gain
+
+From the repository root, run `python3 -m pip install -e .` once to install the package and its dependencies.
+
+```python
+from control_model import ExecutionSession, Gain, PID, TableExecutor, load_pipeline
+
+types = {"PID": PID, "Gain": Gain}
+model = load_pipeline("config/examples/pid_gain/controller.json", resolve_type=types.get)
+session = ExecutionSession(model)
+executor = TableExecutor(session)
+
+assert executor.step({"error": 1.0}, dt=0.5) == {"command": 2.5}
+session.export_c("build/pid_gain", "control")
 ```
 
-[Українська версія](README.ua.md) · [English manual](docs/manual/eng/manual.md) · [Український мануал](docs/manual/ua/manual.ua.md)
+`Pipeline` owns its nodes and links. `ExecutionPlan` resolves domains and signal slots. `ExecutionSession` provides named signals, events, and checkpoints. For loading a schema into static firmware storage, use `export_node_schema()`. [JSON and binary schema examples](docs/model-serialization.ua.md).
 
 ## Project layout
 
-| Path | Responsibility |
+| Path | Contents |
 | --- | --- |
-| `src/control_model/model/` | Nodes, links, domains, and parameters |
-| `src/control_model/compiler/` | Schema validation, flattening, boundary slicing, and C table generation |
-| `src/control_model/compiler/templates/` | Templates for the generated header and C plan wrapper |
-| `src/control_model/cli.py` | Commands to validate, inspect, run a scenario, and export C |
-| `src/control_model/execution/` | Immutable `CompiledPlan`, mutable `ExecutionState`, Python operators, CDC, and runners |
-| `c_runtime/` | Shared C operators, CDC, and static-plan executor |
-| `src/control_model/simulation/` | Generic scheduler, events, recording, and telemetry |
-| `config/library/` | Reusable controller, plant, and sensor schemas |
-| `config/examples/thermal/` | Full thermal SIL model and separate single-controller firmware schema |
-| `config/examples/energy/` | Independent energy meter example used to check the configuration format and manual |
-| `config/scenarios/` | Explicit JSON domain-step sequences for the CLI |
-| `stm32cube/thermal_controller/` | Example board I/O wrapper and single-owner IRQ queue adapter for one generated C controller plan |
-| `tests/` | Semantics and Python/C parity checks |
-| `outdated/` | Historical ideas, schemas, and cases for selective reuse |
-
-The [specification](docs/specification.md) records requirements and limits. The [migration audit](docs/migration-audit.ua.md) records historical ideas and cases worth reviewing; wholesale migration of the old project is not a goal of this tool.
-
-## Run
-
-From the repository root:
+| `src/control_model/models/` | Data structures for schemas, links, ports, and CDC |
+| `loader.py`, `builder.py`, `export.py` | JSON discovery, tree construction, and graph export |
+| `src/control_model/` | Planning, table execution, CDC, and deployment slices |
+| `src/control_model/compiler/` | C runtime, Jinja templates, and binary schemas |
+| `config/` | Example models and reusable library blocks |
+| `tests/` | Runtime checks and Python/C trajectory tests |
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python3 -m unittest discover -s tests -v
-PYTHONPATH=src python3 src/examples/demo.py
-PYTHONPATH=src python3 src/examples/demo.py --export-c /tmp/thermal-generated
 ```
 
-CLI commands (also available as `control-model` after `python3 -m pip install -e .`):
-
-```bash
-PYTHONPATH=src python3 -m control_model validate ThermalSil --schemas config/library config/examples/thermal
-PYTHONPATH=src python3 -m control_model inspect ThermalSil --schemas config/library config/examples/thermal
-PYTHONPATH=src python3 -m control_model run ThermalSil --schemas config/library config/examples/thermal --scenario config/scenarios/thermal_quick.json
-PYTHONPATH=src python3 -m control_model run ThermalSil --schemas config/library config/examples/thermal --scenario config/scenarios/thermal_quick.json --format table
-PYTHONPATH=src python3 -m control_model export-c ThermalControllerFirmware --schemas config/library config/examples/thermal --out build/thermal_controller --symbol thermal_controller
-```
-
-The [CLI manual part](docs/manual/eng/manual-cli.md) explains expectations, trajectory reports, and saved runs. The manual index links separate model, execution, integration, and CLI parts.
-
-The [schema format](docs/manual/eng/manual-model.md) and [scenario format](docs/manual/eng/manual-cli.md) can be followed with `PYTHONPATH=src python3 -m control_model run EnergyMeter --schemas config/examples/energy --scenario config/scenarios/energy_meter_quick.json --format table`.
-
-Historical gimbal configurations are kept separately in local `config/local/gimbal/`, which Git ignores.
+[Current TODO](docs/TODO.ua.md) · [Previous implementation and manuals](outdated/docs/)

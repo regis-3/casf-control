@@ -1,6 +1,6 @@
 # `control_model` — Domain, Project Overview, Requirements, Risks & Execution Trade-offs
 
-The current execution rules, CDC timing examples, and snapshot format are documented in the [Ukrainian manual](manual/ua/manual.ua.md).
+The current execution rules, CDC timing examples, and snapshot format are documented in the [Ukrainian manual](developer-guide.ua.md).
 
 ## 1. Domain & Problem Space
 
@@ -18,11 +18,11 @@ Unlike general-purpose task DAGs or visual "Blueprint" scripting graphs, control
 
 ## 2. Project Overview
 
-`control_model` is a lightweight, environment-agnostic functional control-system core library. It separates **what the system computes** (hierarchical nodes, inherited/overridden parameters, states, domains, Cross-Domain Crossing channels, and explicit system boundaries) from **how and where it runs** (direct Python execution, flat-pool table execution, external runtime/supervision, or C code export for embedded targets).
+`control_model` is a lightweight, environment-agnostic functional control-system core library. It separates **what the system computes** (hierarchical nodes, inherited/overridden parameters, states, domains, clock-domain crossing (CDC) channels, and explicit system boundaries) from **how and where it runs** (tabular execution in Python or C, with scheduling and supervision supplied by the application).
 
 The component's goal is a **working tool for creating, validating, simulating, and exporting models**, not integration of one historical application. STM32 is one possible target environment. `outdated/` is a source of ideas, schemas, and test cases; migrating it wholesale is not a requirement.
 
-`CASF` names the broader project. This component and its API are named `control_model`; the [manual](manual/ua/manual.ua.md) maps its model, compiler, execution, and simulation directories.
+`CASF` names the broader project. This component and its API are named `control_model`; the [manual](developer-guide.ua.md) maps its model, planner, executor, and C export.
 
 ## 3. Requirements
 
@@ -30,7 +30,7 @@ The component's goal is a **working tool for creating, validating, simulating, a
 
 Within a domain step, links without CDC are combinational: nodes run in dependency order, so a producer's output reaches its consumer in the **same tick**. Schema declaration order must not introduce a delay. A closed combinational loop is a model error.
 
-A next-tick delay must be explicit through a `UnitDelay` node or channel. Its rule is `out[n] = state[n]` and `state[n+1] = in[n]`: old state is visible at the start of a tick and new state is captured after combinational evaluation. This permits feedback through `UnitDelay` without an algebraic loop. Cross-domain links additionally need defined producer write, consumer read, and channel overflow rules.
+A `UnitDelay` node exposes the previous sample before evaluating its domain and stores the current input for the next tick. A CDC `unit_delay` publishes its next sample at the start of the producer's following tick. Cross-domain links also define when consumers read and how channels handle overflow.
 
 Other stateful operators compute outputs and next state from current inputs and old state; all next-state writes are committed at the end of the domain tick.
 
@@ -38,15 +38,15 @@ Other stateful operators compute outputs and next state from current inputs and 
 
 1. **Hierarchical Modeling & Parameter Propagation:** Support nested nodes, parameter inheritance down the hierarchy, and local parameter overrides without mutating parent definitions unexpectedly.
 
-2. **Explicit Domains (`Domain`):** Support periodic and event domains with configurable `dt` and clamping (`min_dt`, `max_dt`).
+2. **Explicit Domains:** Support periodic and event domains with configurable `dt` and clamping (`min_dt`, `max_dt`).
 
-3. **Explicit CDC Channels (`CdcChannel`):** Provide explicit `ZOH`, `UnitDelay`, `FIFO`, and `Pulse` channels for cross-domain data transfer and delay semantics.
+3. **Explicit CDC Channels:** Provide explicit `ZOH`, `UnitDelay`, `FIFO`, and `Pulse` channels for cross-domain data transfer and delay semantics.
 
-4. **System Boundary Slicing (`SchemaCompiler.compile(target_unit=...)`):** Extract a hierarchical sub-graph by `unit` (e.g., a controller without plant dynamics) and expose clear external boundary inputs and outputs.
+4. **System Boundary Slicing (`load_pipeline(..., target_unit=...)`):** Extract a hierarchical sub-graph by `unit` (e.g., a controller without plant dynamics) and expose clear external boundary inputs and outputs.
 
 5. **Deterministic Execution & State Control:** Support `reset()`, deterministic step execution per domain, and state `snapshot()` / `restore()` where supported by the runner.
 
-6. **Extensible Operators (`OPS`):** Allow registering control operators with explicit input/output port lists, config defaults, and state defaults.
+6. **Extensible Operators:** The application supplies a type lookup for JSON models. A node type defines ports, parameters, and initial state.
 
 ### Non-Functional Requirements
 
@@ -66,7 +66,7 @@ Other stateful operators compute outputs and next state from current inputs and 
 
 * **Boundary Cut Semantics (`target_unit`):** When compiling part of a system (e.g., removing plant nodes), links crossing the cut become external boundary signals. Missing or misclassifying a cut wire breaks closed-loop or open-loop test harnesses.
 
-* **Slot & Index Alignment (`TableRunner` / `Pipeline`):** In flat-pool execution, any mismatch between port/param/state slot indices and operator implementations causes silent wrong-signal reads or corrupted state snapshots.
+* **Slot & Index Alignment (`ExecutionPlan`):** In flat-pool execution, any mismatch between port/param/state slot indices and operator implementations causes silent wrong-signal reads or corrupted state snapshots.
 
 * **Core vs. Runtime Leakage:** Placing safety supervisors, timers, I/O drivers, or simulation schedulers inside core nodes couples the math model to a single environment and makes STM32 reuse harder.
 
@@ -91,29 +91,3 @@ Other stateful operators compute outputs and next state from current inputs and 
 3. **Not a Full RTOS or Hardware HAL:** `control_model` does not replace FreeRTOS/Zephyr/bare-metal schedulers, interrupts, or STM32 HAL/LL peripheral drivers.
 
 4. **Requires Explicit Discipline on Loops & Domains:** Users must explicitly model delays/states and domain boundaries rather than relying on automatic flow guessing.
-
-## 6. Execution Options: Pros & Cons
-
-### Option A: Direct Execution (`DirectRunner`)
-
-* **Pros:** Simple and transparent for reading and debugging; convenient for fast unit tests and verifying node logic.
-
-* **Cons:** More dictionary/object accesses per step; less direct mapping to flat static microcontroller arrays.
-
-### Option B: Flat-Pool Table Execution (`TableRunner` / `Pipeline`)
-
-* **Pros:** Single flat slot array (`pool[]`), deterministic row order, convenient `snapshot()` / `restore()`, easier preparation for C export and STM32.
-
-* **Cons:** Requires careful slot indexing; debugging index tables is less intuitive than direct object traversal.
-
-### Option C: External Runtime / Supervisor Over Core (`simulation/`)
-
-* **Pros:** Cleanly separates safety states (`ARM`/`DISARM`/`FAILSAFE`), events, telemetry recording, and simulation scenarios from core math.
-
-* **Cons:** Requires an additional integration layer between the runtime and core for each specific project or simulator.
-
-### Option D: C Code Export / Generation for Target Hardware (STM32)
-
-* **Pros:** Minimal runtime overhead, static memory footprint, predictable real-time execution on microcontrollers.
-
-* **Cons:** Additional generation/verification step and strict need to keep operator math and types aligned between Python and C.
