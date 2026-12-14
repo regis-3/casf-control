@@ -66,7 +66,7 @@ Both C formats carry `f32`, `f64`, `i32`, `u32`, `bool`, and flat structures wit
 
 The optional loader uses `export_node_schema()` output. Allocate a `CsSchemaSession`, the buffers described by `CsSchemaStorage`, and one `CsNodeTarget` per leaf in domain and execution order. Pass the bytes and live storage to `cs_schema_session_load()`. The resulting plan borrows names from the payload. Keep the payload, nodes, and storage alive for the session. Use separate payload storage, node targets, and work buffers to stage replacement of a live model.
 
-The [file-loading demo](../examples/pid_gain_csn_host.c) uses two static targets in PID/Gain order, three slots, and one domain. For `.csn` v7, reserve `CsFloatField` and name-pointer arrays in `CsSchemaStorage.config`, `config_names`, and `config_capacity`. The loader binds parameter entries to live values through `CsNodeSchema.parameter`; the usual config APIs then work for loaded models. The loader also accepts v6, which has no enumerable or updateable parameter table.
+The [file-loading demo](../examples/pid_gain_csn_host.c) uses two static targets in PID/Gain order, three slots, and one domain. Reserve `CsFloatField` and name-pointer arrays in `CsSchemaStorage.config`, `config_names`, and `config_capacity`. The loader binds parameter entries to live values through `CsNodeSchema.parameter`; the usual config APIs then work for loaded models. The loader accepts `.csn` v7 only.
 
 ```bash
 python3 examples/export_c.py
@@ -92,6 +92,6 @@ Use Python's `encode_sample(dtype, sample)` and C's `cs_value_decode(port_type, 
 
 ### Binary layout of .csn v7
 
-The `CSN\x07` signature is followed by model and deployment unit names and six `u16` counts for domains, inputs, outputs, instructions, slots, and channels. Blocks describe domains, boundary channels, output names and slots, signal names and slot types, internal CDC, and parameter metadata. The parameter block starts with a `u16` entry count; each entry contains its full path, node index, field name, and constraint flag. Node records follow in domain and execution order. The loader remains backward-compatible with v6, whose parameter table is absent. Names are NUL-terminated and numeric fields are little-endian.
+The `CSN\x07` signature is followed by model and deployment unit names and six `u16` counts for domains, inputs, outputs, instructions, slots, and channels. Blocks describe domains, boundary channels, output names and slots, signal names and slot types, internal CDC, and parameter metadata. The parameter block starts with a `u16` entry count; each entry contains its full path, node index, field name, and constraint flag. Node records follow in domain and execution order. The loader accepts this version only. Names are NUL-terminated and numeric fields are little-endian.
 
 Slot types are `u32`. The scalar codes are `1` for `f32`, `2` for `f64`, `3` for `i32`, `4` for `u32`, and `5` for `bool`. A structured code sets bit 31 and stores the scalar codes in three-bit groups starting at the least significant bit. A CDC record includes its link ID, mode, slots, domains, capacity, and initial value encoded as a type code followed by its payload. External inputs encode source domain `65535`. [Encoder](../src/casf_control/compiler/node_schema.py) · [Loader](../c_runtime/cs_node_schema.c).

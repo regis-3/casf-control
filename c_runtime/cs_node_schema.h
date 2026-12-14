@@ -85,7 +85,7 @@ typedef struct {
 
 bool cs_schema_read_boundary(CsArray *reader, CsBoundary *boundary);
 
-/* Load .csn v6 or v7 between ticks. Supply one static leaf target per node,
+/* Load .csn v7 between ticks. Supply one static leaf target per node,
  * in domain and execution order. For v7, storage must also provide config,
  * config_names, and config_capacity sized for every parameter. Payload and
  * storage must outlive the session. Use separate staging storage and targets

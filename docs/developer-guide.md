@@ -151,7 +151,7 @@ Expose the class through `resolve_type` for JSON and YAML loading. `parameter_na
 
 `cs_runtime.h` includes the static execution API. [cs_operators.h](../c_runtime/cs_operators.h) declares node layouts and shared descriptors with `extern`. The `CsNodeType` definitions are grouped at the end of [cs_operators.c](../c_runtime/cs_operators.c), after the private callbacks. Each `CsNode` points to its shared descriptor. The optional loader's `CsNodeSchema` supplies the type name, instance size, and initialization function. Its built-in definitions are at the end of [cs_node_schema.c](../c_runtime/cs_node_schema.c).
 
-Static generation emits `CsTickRow` records and numeric slot bindings. The `.csn` v7 loader derives the order from bound nodes and channels and carries parameter metadata; it can also read v6. The C session keeps pending values and commits after output validation. The application supplies the storage and runs session calls from a single owner. See [formats and C integration](model-serialization.md) for loading and lifecycle examples.
+Static generation emits `CsTickRow` records and numeric slot bindings. The `.csn` v7 loader derives the order from bound nodes and channels and carries parameter metadata. The C session keeps pending values and commits after output validation. The application supplies the storage and runs session calls from a single owner. See [formats and C integration](model-serialization.md) for loading and lifecycle examples.
 
 ## Check changes
 

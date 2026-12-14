@@ -385,13 +385,11 @@ static bool validate_config_metadata(CsArray data, const CsSchemaStorage *storag
 bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_t length,
                             const CsNodeTarget *targets, size_t target_count,
                             const CsSchemaStorage *storage) {
-    static const uint8_t header6[] = {'C', 'S', 'N', 6};
-    static const uint8_t header7[] = {'C', 'S', 'N', 7};
-    if (!session || !data || length < sizeof header6 || !storage || (target_count && !targets)) return false;
-    const bool version7 = memcmp(data, header7, sizeof header7) == 0;
-    if (!version7 && memcmp(data, header6, sizeof header6) != 0) return false;
+    static const uint8_t header[] = {'C', 'S', 'N', 7};
+    if (!session || !data || length < sizeof header || !storage || (target_count && !targets) ||
+        memcmp(data, header, sizeof header) != 0) return false;
 
-    CsArray reader = {.items = data + sizeof header6, .count = length - sizeof header6};
+    CsArray reader = {.items = data + sizeof header, .count = length - sizeof header};
     const char *model = cs_wire_name(&reader);
     const char *unit = cs_wire_text(&reader);
     Counts c;
@@ -403,7 +401,7 @@ bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_
         !cs_wire_u16(&reader, &c.channels) || !valid_storage(storage, &c) ||
         !cs_wire_block(&reader, &domains) || !cs_wire_block(&reader, &boundary) ||
         !cs_wire_block(&reader, &outputs) || !cs_wire_block(&reader, &names) ||
-        !cs_wire_block(&reader, &channels) || (version7 && !cs_wire_block(&reader, &config_data))) return false;
+        !cs_wire_block(&reader, &channels) || !cs_wire_block(&reader, &config_data)) return false;
 
     if (!read_domains(domains, storage->domains, &c) || !read_ports(names, outputs, storage, &c) ||
         !read_channels(channels, storage, &c) || !read_instructions(reader, targets, &c, storage, false) ||
@@ -419,12 +417,12 @@ bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_
         if (entry.init.type != storage->slot_types[slot]) return false;
     }
     uint32_t config_count = 0;
-    if (version7 && !validate_config_metadata(config_data, storage, targets, &c, &config_count)) return false;
+    if (!validate_config_metadata(config_data, storage, targets, &c, &config_count)) return false;
     if (!read_instructions(reader, targets, &c, storage, true)) return false;
 
     config_count = 0;
     uint16_t declared_config_count = 0;
-    if (version7 && !cs_wire_u16(&config_data, &declared_config_count)) return false;
+    if (!cs_wire_u16(&config_data, &declared_config_count)) return false;
     while (config_data.count) {
         const char *path = cs_wire_name(&config_data), *field = NULL;
         uint16_t node_index;
@@ -443,7 +441,7 @@ bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_
         };
         ++config_count;
     }
-    if (version7 && config_count != declared_config_count) return false;
+    if (config_count != declared_config_count) return false;
 
     CsSchemaSession next = {
         .model = model, .unit = unit, .boundary_cdc = boundary, .output_ports = outputs,
