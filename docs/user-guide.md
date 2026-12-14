@@ -52,7 +52,9 @@ Run `python3 examples/pid_gain.py` to save a checkpoint after the first step and
 
 ## 3. Run domains at different rates
 
-A domain is a group of operations that advances on one call. Use `step(domain="slow")` to run `slow`. Choose an explicit domain in a multidomain session. The application's timer or simulator controls when the calls occur and their order. In the demo, `fast` and `slow` have default `dt` values of 10 and 40 ms respectively. Each call executes its tick immediately.
+A domain is a group of operations that advances on one call. Use `step(domain="slow")` to run `slow`. A node can inherit its domain from a composite. When the root declares a single domain, it serves as the default. Nodes with no resolved domain form an unnamed group that runs on `step()` without a `domain` argument. If the session has several active groups and all are named, supply a domain name.
+
+The application's timer or simulator controls when the calls occur and their order. In the demo, `fast` and `slow` have default `dt` values of 10 and 40 ms respectively. Each call executes its tick immediately.
 
 ```text
 fast  controller.out ── FIFO ──► drive.command ─┬─► motor

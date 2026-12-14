@@ -17,6 +17,82 @@ def controller() -> Pipeline:
 
 
 class OopExecutionTests(unittest.TestCase):
+    def test_resolver_rejects_an_unknown_domain_before_start(self):
+        model = controller()
+        model.domains = {"fast": {}}
+        model.children["i"].domain = "fats"
+        message = r"Unknown domain 'fats' for controller\.i\. Declared domains: 'fast'"
+
+        self.assertRegex(resolve_pipeline(model).resolution_error or "", message)
+        with self.assertRaisesRegex(ValueError, message):
+            model.start()
+
+    def test_resolver_keeps_node_domains_when_none_are_declared(self):
+        model = controller()
+        model.domain = "manual"
+
+        resolved = resolve_pipeline(model)
+        self.assertIsNone(resolved.resolution_error)
+        self.assertEqual(tuple(resolved.calls_by_domain), ("manual",))
+        session = model.start()
+        self.assertEqual(session.step({"error": 2.0}, dt=0.5, domain="manual"), {"command": 3.5})
+
+    def test_unnamed_domain_runs_separately_from_named_domains(self):
+        model = Pipeline("mixed", ("x",), ("total", "fast_y", "slow_y"))
+        model.domains = {"fast": {}, "slow": {}}
+        model.add(Integrator("accumulate"), inputs={"in": "in.x"})
+        fast = model.add(Gain("fast_gain", k=2.0), inputs={"in": "in.x"})
+        slow = model.add(Gain("slow_gain", k=3.0), inputs={"in": "in.x"})
+        fast.domain, slow.domain = "fast", "slow"
+        model.expose("total", "accumulate.out")
+        model.expose("fast_y", "fast_gain.out")
+        model.expose("slow_y", "slow_gain.out")
+
+        resolved = resolve_pipeline(model)
+        self.assertIsNone(resolved.resolution_error)
+        self.assertEqual([call.path for call in resolved.calls_by_domain[None]], ["mixed.accumulate"])
+
+        session = model.start()
+        self.assertEqual(session.step({"x": 8.0}, dt=0.125), {"total": 1.0})
+        self.assertEqual(session.step({"x": 4.0}, domain="fast"), {"total": 1.0, "fast_y": 8.0})
+        self.assertEqual(session.step(domain="slow"), {"total": 1.0, "fast_y": 8.0, "slow_y": 12.0})
+        self.assertEqual(session.step(dt=0.25), {"total": 2.0, "fast_y": 8.0, "slow_y": 12.0})
+
+    def test_resolver_accepts_matching_domains_and_reports_conflicting_paths(self):
+        model = Pipeline("root", ("error",), ("command",))
+        model.domains = {"fast": {"dt": 0.125}}
+        nested = controller()
+        nested.domain = "fast"
+        nested.domains = {"fast": {"dt": 0.125}}
+        model.add(nested, inputs={"error": "in.error"})
+        model.expose("command", "controller.command")
+
+        resolved = resolve_pipeline(model)
+        self.assertIsNone(resolved.resolution_error)
+        self.assertEqual(resolved.domain_configs, {"fast": {"dt": 0.125}})
+
+        nested.domains["fast"]["dt"] = 0.25
+        message = resolve_pipeline(model).resolution_error or ""
+        self.assertIn("Conflicting definitions for domain 'fast'", message)
+        self.assertIn("root.domains['fast'] = {'dt': 0.125}", message)
+        self.assertIn("root.controller.domains['fast'] = {'dt': 0.25}", message)
+
+        model.domains = {"slow": {}}
+        resolved = resolve_pipeline(model)
+        self.assertIsNone(resolved.resolution_error)
+        self.assertEqual(tuple(resolved.calls_by_domain), ("fast",))
+
+    def test_resolver_rejects_an_unknown_mode_even_on_an_unused_domain(self):
+        model = controller()
+        model.domain = "fast"
+        model.domains = {"fast": {"mode": "periodic"}, "spare": {"mode": "perodic"}}
+
+        message = resolve_pipeline(model).resolution_error or ""
+        self.assertIn("Unknown mode 'perodic' at controller.domains['spare']", message)
+
+        model.domains["spare"]["mode"] = "event"
+        self.assertIsNone(resolve_pipeline(model).resolution_error)
+
     def test_tick_dag_keeps_delay_cdc_and_unit_placement_explicit(self):
         root = Pipeline("root", {"x": "f32", "select": "bool"}, ("y",))
         root.domains = {"fast": {}, "slow": {}}

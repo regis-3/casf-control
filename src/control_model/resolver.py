@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 from .models.ports import PORT_TYPES, PortType, StructType
@@ -56,6 +56,30 @@ def collect_struct_types(nodes: Iterable[Node]) -> dict[str, StructType]:
     return types
 
 
+def _collect_domain_configs(nodes: Mapping[str, Node]) -> dict[str | None, dict[str, Any]]:
+    declarations = {}
+    for path, node in nodes.items():
+        if not isinstance(node, Pipeline):
+            continue
+        for name, config in node.domains.items():
+            location = f"{path}.domains[{name!r}]"
+            if not isinstance(config, Mapping):
+                raise ValueError(f"{location} must be a mapping")
+            if "mode" in config and config["mode"] not in ("periodic", "event"):
+                raise ValueError(f"Unknown mode {config['mode']!r} at {location}. Expected 'periodic' or 'event'")
+            first_location, first_config = declarations.setdefault(name, (location, dict(config)))
+            if first_config != config:
+                raise ValueError(f"Conflicting definitions for domain {name!r}. "
+                                 f"{first_location} = {first_config!r}, {location} = {dict(config)!r}")
+    return {name: config for name, (_, config) in declarations.items()}
+
+
+def _check_domain(path: str, domain: str | None, configs: Mapping[str | None, object]) -> None:
+    if configs and domain is not None and domain not in configs:
+        declared = ", ".join(repr(name) for name in configs)
+        raise ValueError(f"Unknown domain {domain!r} for {path}. Declared domains: {declared}")
+
+
 class _PipelineResolver:
     """Resolve one tree using temporary indexes for ports and CDC links."""
 
@@ -75,11 +99,6 @@ class _PipelineResolver:
         self._link_ids = _assign_link_ids(nodes)
         struct_types = collect_struct_types(nodes.values())
         domain_configs: dict[str | None, dict[str, Any]] = {}
-        # Keep the first definition in tree order, starting with the root.
-        for node in nodes.values():
-            if isinstance(node, Pipeline):
-                for name, config in node.domains.items():
-                    domain_configs.setdefault(name, config)
         calls: tuple[_Call, ...] = ()
         calls_by_domain: dict[str | None, list[_Call]] = {}
         producer_domains: dict[str, str | None] = {}
@@ -88,11 +107,12 @@ class _PipelineResolver:
         routes: list[_Route] = []
         resolution_error = None
         try:
+            domain_configs = _collect_domain_configs(nodes)
             self.signal_types.update({
                 f"in.{port}": self._port_type(root, f"in.{port}", source=True)
                 for port in root.input_ports
             })
-            calls = tuple(self._collect(nodes))
+            calls = tuple(self._collect(nodes, domain_configs))
             for call in calls:
                 calls_by_domain.setdefault(call.domain, []).append(call)
                 for signal in dict.fromkeys(call.inputs):
@@ -189,9 +209,7 @@ class _PipelineResolver:
             if unit is None:
                 unit = parent.unit
             parent = parent.parent
-        if domain is None and self.root.domains:
-            if len(self.root.domains) != 1:
-                raise ValueError(f"Node {node.id} has no execution domain")
+        if domain is None and len(self.root.domains) == 1:
             domain = next(iter(self.root.domains))
         return domain, unit
 
@@ -273,10 +291,13 @@ class _PipelineResolver:
             return self._destination(child, path, f"out.{port}")
         return f"{path}.{port}"
 
-    def _collect(self, nodes: dict[str, Node]) -> Iterator[_Call]:
+    def _collect(self, nodes: dict[str, Node], domain_configs: Mapping[str | None, object]) -> Iterator[_Call]:
         for path, node in nodes.items():
             if isinstance(node, Pipeline):
+                _check_domain(path, node.domain, domain_configs)
                 continue
+            domain, unit = self._placement(node)
+            _check_domain(path, domain, domain_configs)
             parent = node.parent
             assert parent is not None
             prefix = path.rpartition(".")[0]
@@ -285,5 +306,4 @@ class _PipelineResolver:
             outputs = tuple(f"{path}.{port}" for port in node.output_ports)
             for port, signal in zip(node.output_ports, outputs):
                 self.signal_types[signal] = self._port_type(parent, f"{node.id}.{port}", source=True)
-            domain, unit = self._placement(node)
             yield _Call(path, node, inputs, outputs, domain, unit)

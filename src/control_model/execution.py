@@ -145,6 +145,7 @@ class ExecutionSession:
 
         Omitted inputs retain their last supplied values. Omit dt to use the
         configured timing. A failed tick restores state and raises its error.
+        Omit domain to run the unnamed domain or the only available domain.
         Deliver buffered inputs between ticks via write_input().
         """
         if self.paused:
@@ -295,6 +296,8 @@ class TableExecutor:
     def _select_domain(self, domain: str | None) -> str | None:
         domains = self.session.table.domains
         if domain is None:
+            if None in domains:
+                return None
             if len(domains) > 1:
                 raise ValueError("Specify an execution domain")
             return domains[0] if domains else None

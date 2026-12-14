@@ -115,6 +115,8 @@ Python instructions hold references to live nodes. `start()` deep-copies the mod
 
 `domain` selects the tick group and can be inherited from a composite. `labels` supply metadata. `slice_unit()` selects a deployment `unit` and exposes boundary ports and `boundary_cdc` contracts for application adapters.
 
+`resolve_pipeline()` combines domain declarations across the tree. If the tree declares domains, named domains on nodes must appear in those declarations. Repeated identical declarations are allowed. Conflicts report the source of both definitions. When supplied, `mode` must be `periodic` or `event`. With no declarations, domain names come from nodes. A node without an explicit, inherited, or sole root domain uses the unnamed group (`None` in Python). That group has its own row list and `step()` selects it by default.
+
 `slice_domain()` preserves the relevant subtree, one channel for its consumers, and the existing `link_id`. On a model input with `boundary: "model"`, explicit `cdc.domain: null` means the external adapter provides the ready sample. Omitting the field keeps the default handling. The application owns transport, timing, activation, and scheduling. Scenario replay also needs the application's event cursor and clock.
 
 ## Add a Python operator
