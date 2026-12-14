@@ -66,6 +66,19 @@ In addition to `Gain`, `Adder`, `Subtractor`, `Clamp`, `Multiplexer`, `Integrato
 
 Domain errors, division by zero, and non-finite results fail the tick. Trigonometric inputs and inverse-trigonometric outputs use radians. These stateless operators, along with the three-input `Multiplexer`, are available in Python and the portable C runtime.
 
+## Evaluate a mathematical expression in Python
+
+`Expression` parses a restricted formula instead of executing arbitrary Python. Variable names become named `f32` input ports; constants include `pi` and `e`. It accepts arithmetic, comparisons, boolean conditions, conditional expressions, and the mathematical functions listed above. For example:
+
+```python
+from casf_control import Expression
+
+formula = Expression("response", "gain * sin(phase) + offset").start()
+assert formula.step({"gain": 2.0, "phase": 1.57079632679, "offset": 1.0}) == 3.0
+```
+
+Expression nodes can be serialized in Python model schemas. They are not supported by C export.
+
 ## 3. Run domains at different rates
 
 A domain is a group of operations that advances on one call. Use `step(domain="slow")` to run `slow`. A node can inherit its domain from a composite. When the root declares a single domain, it serves as the default. Nodes with no resolved domain form an unnamed group that runs on `step()` without a `domain` argument. If the session has several active groups and all are named, supply a domain name.

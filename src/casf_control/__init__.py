@@ -7,6 +7,7 @@ domain at a time with session.step(). The model can also be exported for C.
 from .builder import build_pipeline
 from .compiler.node_schema import encode_sample, export_node_schema
 from .execution import ExecutionSession
+from .expression import Expression
 from .export import expanded_graph
 from .loader import load_pipeline
 from .models import BoundaryCdc, CdcSpec, Link, NodeSpec, StructType
@@ -51,6 +52,7 @@ __all__ = [
     "Exponential",
     "Floor",
     "ExecutionSession",
+    "Expression",
     "ExecutionTable",
     "Equal",
     "Gain",
