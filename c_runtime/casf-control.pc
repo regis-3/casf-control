@@ -1,6 +1,6 @@
 prefix=${pcfiledir}/../..
 libdir=${prefix}/lib
-includedir=${prefix}/include
+includedir=${prefix}/include/c_runtime
 
 Name: casf-control
 Description: Portable execution runtime for typed control models
