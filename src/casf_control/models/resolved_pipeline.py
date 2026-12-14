@@ -1,4 +1,9 @@
-"""Resolved topology shared by diagnostics and execution planning."""
+"""Records for the checked, named view of a pipeline.
+
+This layer is between authored ``Pipeline`` links and numeric execution slots.
+It retains node paths and signal names so diagnostics and the planner can
+explain where each connection came from.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +17,7 @@ from .schema import BoundaryCdc, CdcSpec, LinkBoundary
 
 @dataclass(frozen=True)
 class _Call:
+    """One leaf-node invocation with names instead of numeric slot indices."""
     path: str
     node: Node
     inputs: tuple[str, ...]
@@ -22,6 +28,7 @@ class _Call:
 
 @dataclass(frozen=True)
 class _Route:
+    """One CDC link after producer and consumer domains have been resolved."""
     id: str
     link_id: str
     channel_id: str
@@ -56,7 +63,11 @@ class ResolvedLink:
 
 @dataclass(frozen=True)
 class ResolvedPipeline:
-    """Expanded nodes, named connections, and domain groups for a built Pipeline."""
+    """Checked topology consumed by diagnostics, planning, and partitioning.
+
+    Signals and calls are still named here. ``graph.planning`` lowers them to
+    slots; the runtime should not repeat endpoint resolution on every tick.
+    """
 
     root: Pipeline
     nodes: dict[str, Node]

@@ -39,6 +39,12 @@ def _label_values(value: object, name: str) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class CdcSpec:
+    """Sampling policy attached to a link crossing an execution boundary.
+
+    ``domain`` distinguishes an omitted default from explicit ``None``; the
+    latter can delegate buffered model-input timing to an external adapter.
+    Only FIFO uses ``capacity``.
+    """
     type: str = "zoh"
     init: SignalValue | None = None
     capacity: int | None = None
@@ -157,6 +163,11 @@ class BoundaryCdc:
 
 @dataclass(frozen=True)
 class NodeSpec:
+    """Uninstantiated schema record consumed by loader and graph builder.
+
+    It contains names and configuration only. ``build_pipeline`` uses the
+    application type lookup to turn leaf specs into live ``Node`` objects.
+    """
     """Schema record with frozen field bindings and mutable dictionaries.
 
     Decoding copies configuration data. Direct construction retains the

@@ -12,7 +12,13 @@ from ..runtime.nodes import Node, Pipeline
 
 
 def resolve_pipeline(root: Pipeline) -> ResolvedPipeline:
-    """Expand a built Pipeline into typed connections and domain groups."""
+    """Resolve names and validate the topology without assigning runtime slots.
+
+    Composite ports are followed recursively until each input reaches a model
+    input, node output, or CDC signal. The result records typed signals,
+    inherited domains, calls, and routes. Recoverable topology errors are
+    stored in ``resolution_error`` so callers can inspect the partial graph.
+    """
     return _PipelineResolver(root).resolve()
 
 
@@ -81,7 +87,13 @@ def _check_domain(path: str, domain: str | None, configs: Mapping[str | None, ob
 
 
 class _PipelineResolver:
-    """Resolve one tree using temporary indexes for ports and CDC links."""
+    """Resolve one tree using memoized endpoint traversal and CDC work queues.
+
+    ``_destination`` walks links from sink to source. Its memo avoids resolving
+    shared composite ports repeatedly, while ``_resolving`` detects a direct
+    recursive link. CDC destinations are recorded as pending boundaries and
+    converted into routes after producer and consumer domains are known.
+    """
 
     def __init__(self, root: Pipeline) -> None:
         self.root = root
@@ -93,6 +105,7 @@ class _PipelineResolver:
         self.signal_types: dict[str, PortType] = {}
 
     def resolve(self) -> ResolvedPipeline:
+        """Build the named graph first, then derive calls and CDC routes."""
         root = self.root
         prefix = f"{root.parent.path}." if root.parent is not None else ""
         nodes = {node.path.removeprefix(prefix): node for node in root.walk()}
@@ -226,6 +239,12 @@ class _PipelineResolver:
         return match
 
     def _destination(self, model: Pipeline, prefix: str, endpoint: str) -> str:
+        """Return the signal that supplies an endpoint, following composites.
+
+        A non-boundary CDC link substitutes a named channel signal for its
+        source. The actual route is deferred because its producer and consumer
+        domains are not both known until all node calls have been collected.
+        """
         marker = (prefix, endpoint)
         if marker in self._resolved:
             return self._resolved[marker]
@@ -271,6 +290,7 @@ class _PipelineResolver:
         return dtype
 
     def _source(self, model: Pipeline, prefix: str, endpoint: str) -> str:
+        """Trace a source through nested pipeline inputs to its defining signal."""
         name, separator, port = endpoint.partition(".")
         if not separator or not port:
             raise ValueError(f"Invalid endpoint {prefix}.{endpoint}")

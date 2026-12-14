@@ -1,6 +1,6 @@
 # casf_control developer guide
 
-[Українська версія](developer-guide.ua.md) · [User guide](user-guide.md) · [Interactive PID → Gain](execution-table-visual.ua.html) · [Model and C formats](model-serialization.md)
+[Українська версія](developer-guide.ua.md) · [Architecture](architecture.md) · [User guide](user-guide.md) · [Interactive PID → Gain](execution-table-visual.ua.html) · [Model and C formats](model-serialization.md)
 
 `TickDag` says which samples must be ready before an operator runs. `ExecutionTable` records which actions to run, in what order, and which slots they read and write.
 

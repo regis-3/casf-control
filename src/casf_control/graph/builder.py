@@ -15,6 +15,11 @@ from ..runtime.nodes import Node, Pipeline
 
 @dataclass(frozen=True)
 class _BuildContext:
+    """Immutable inherited inputs for one recursive composite expansion.
+
+    ``replace`` creates a child context instead of mutating its parent, so a
+    nested override or domain cannot leak into sibling composites.
+    """
     resolve_type: TypeLookup
     library: Mapping[str, NodeSpec]
     stack: tuple[str, ...] = ()
@@ -69,6 +74,7 @@ def _check_connections(node: Pipeline) -> None:
 
 
 def _build(spec: NodeSpec, context: _BuildContext) -> Node:
+    """Build a leaf through ``TypeLookup`` or recursively expand a composite."""
     type_name = spec.type
     base = context.library.get(type_name) if type_name is not None else None
     if type_name is not None and spec.nodes is None and base is None:
@@ -82,6 +88,8 @@ def _build(spec: NodeSpec, context: _BuildContext) -> Node:
         if type_name in stack:
             raise ValueError(f"Cyclic composite type: {' -> '.join((*stack, type_name))}")
         stack = (*stack, type_name)
+    # A named library composite is the template; inline children and links
+    # extend it, while params are applied as child-path overrides below.
     base = base or spec
     children, links = base.nodes or (), base.links
     if base is not spec:
@@ -103,6 +111,8 @@ def _build(spec: NodeSpec, context: _BuildContext) -> Node:
     node.unit = spec.unit or base.unit or context.unit
     node.labels = spec.labels
     node.domains.update(deepcopy(base.domains))
+    # Pass inherited values by making a child context. Shared templates and
+    # sibling branches remain unchanged when one branch overrides a value.
     child_context = replace(context, stack=stack, domain=node.domain, unit=node.unit, types=available_types)
     for child in children:
         node.add(_build(child, child_context))
@@ -115,7 +125,12 @@ def _build(spec: NodeSpec, context: _BuildContext) -> Node:
 
 def build_pipeline(spec: NodeSpec, *, resolve_type: TypeLookup,
                    library: Mapping[str, NodeSpec] | None = None) -> Pipeline:
-    """Instantiate a tree. The application resolves leaf types or returns None."""
+    """Instantiate a root Pipeline from validated schema records.
+
+    Composite definitions are expanded into fresh child instances. The
+    application-provided lookup resolves leaf operator names; returning
+    ``None`` makes an unknown name an explicit build error.
+    """
     schemas = {**(library or {}), spec.id: spec}
     model = _build(spec, _BuildContext(resolve_type, schemas))
     if not isinstance(model, Pipeline):

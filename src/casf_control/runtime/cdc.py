@@ -20,6 +20,11 @@ T = TypeVar("T")
 
 
 class Channel(ABC, Generic[T]):
+    """Typed sample boundary with explicit snapshot/restore semantics.
+
+    ``write`` and ``read`` mean different temporal policies in each concrete
+    channel. ``commit`` is a producer-tick phase hook used by unit delay.
+    """
     kind: str
 
     def __init__(self, validate: Callable[[T], T] | None = None) -> None:
@@ -33,7 +38,7 @@ class Channel(ABC, Generic[T]):
             raise ValueError("CDC snapshot type mismatch")
 
     def commit(self) -> None:
-        """Start a producer tick. A delay publishes its pending sample here."""
+        """Advance producer-tick state before the executor runs channel reads."""
 
     @abstractmethod
     def write(self, value: T) -> None: ...

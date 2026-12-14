@@ -1,4 +1,8 @@
-"""Built-in scalar and control operators, grouped by function."""
+"""Built-in nodes for scalar math, logic, expressions, and control.
+
+Each operator follows the ``Node`` port-order contract. Stateful operators
+keep their state on the node instance and expose it through snapshot/restore.
+"""
 
 from .arithmetic import (
     Absolute,

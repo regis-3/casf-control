@@ -4,6 +4,7 @@
 | --- | --- |
 | [User guide](user-guide.md) | [Посібник користувача](user-guide.ua.md) |
 | [Developer guide](developer-guide.md) | [Посібник розробника](developer-guide.ua.md) |
+| [Architecture and execution model](architecture.md) | [Архітектура та модель виконання](architecture.ua.md) |
 | [Model formats and C integration](model-serialization.md) | [Формати моделі та інтеграція C](model-serialization.ua.md) |
 | [Specification](specification.md) | [Специфікація](specification.ua.md) |
 

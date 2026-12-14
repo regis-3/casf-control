@@ -34,7 +34,13 @@ def _check_state(value: Any, label: str, float_type: str) -> None:
 
 
 class ExecutionSession:
-    """Owns channels, signal history, checkpoints, and observers; nodes own their state."""
+    """Own the mutable state for one independent run of a pipeline.
+
+    The session compiles once, then keeps channel buffers, committed signals,
+    runtime parameters, events, and rewind checkpoints. Node objects keep
+    their own operator state. A failed tick restores both ownership domains
+    from one pre-tick checkpoint.
+    """
 
     def __init__(self, pipeline: Pipeline, *, history_limit: int | None = None,
                  trace_nodes: bool = True) -> None:
@@ -287,7 +293,12 @@ def _channel_event(kind: str, route: _Route, sample: SignalValue | None) -> dict
 
 
 class TableExecutor:
-    """Use a session's slot bindings to run only the selected domain."""
+    """Execute precompiled rows without resolving graph names on each tick.
+
+    A tick works in a temporary slot array. CDC and delay rows establish values
+    before node calls; only a fully validated result replaces the session's
+    committed signals. The pre-tick snapshot is the rollback boundary.
+    """
 
     def __init__(self, session: ExecutionSession) -> None:
         self.session = session
@@ -357,11 +368,13 @@ class TableExecutor:
 
     def step(self, inputs: Mapping[str, SignalValue], dt: float | None = None, *,
              domain: str | None = None) -> dict[str, SignalValue]:
+        """Run one scheduled row list as an all-or-rollback transaction."""
         session = self.session
         session._attempt_id += 1
         tick = session.tick + 1
         event_context = {"tick": tick, "attempt_id": session._attempt_id}
         table = session.table
+        # Keep a complete checkpoint: nodes and channels mutate while rows run.
         before = session.snapshot()
         attempts: list[dict[str, Any]] = []
         channel_events: list[dict[str, Any]] = []
@@ -374,6 +387,7 @@ class TableExecutor:
             available.add(slot)
 
         try:
+            # Inputs and prior committed signals seed the temporary slot space.
             domain = self._select_domain(domain)
             schedule = table.domain_steps[domain]
             if inputs.keys() - session.pipeline.input_types.keys():
@@ -386,6 +400,7 @@ class TableExecutor:
                 values[slot] = validate_value(sample, session.pipeline.input_types[port], f"input {port}")
                 available.add(slot)
 
+            # The row order encodes CDC/delay phases around ordinary node calls.
             for row in schedule.rows:
                 instruction = table.instructions[row]
                 if isinstance(instruction, CdcInstruction):
@@ -413,10 +428,12 @@ class TableExecutor:
                 available.update(instruction.outputs)
             signals = {self.signal_names[slot]: cast(SignalValue, values[slot]) for slot in available}
             outputs = {port: signals[name] for port, name in table.outputs.items() if name in signals}
+            # Publish only after every row and output has passed validation.
             session.tick = tick
             session.signals, session.outputs = signals, outputs
             checkpoint = session.snapshot()
         except Exception as exc:
+            # Restore node state, parameters, channels, values, and tick together.
             session._apply_snapshot(before)
             failed: dict[str, Any] = next((attempt for attempt in reversed(attempts) if "error" in attempt), {})
             session._emit({**event_context, "kind": "tick_failed", "domain": domain,

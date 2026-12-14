@@ -1,6 +1,6 @@
 # Посібник розробника casf_control
 
-[English version](developer-guide.md) · [Посібник користувача](user-guide.ua.md) · [Інтерактивний приклад PID → Gain](execution-table-visual.ua.html) · [Формати моделі та C](model-serialization.ua.md)
+[English version](developer-guide.md) · [Архітектура](architecture.ua.md) · [Посібник користувача](user-guide.ua.md) · [Інтерактивний приклад PID → Gain](execution-table-visual.ua.html) · [Формати моделі та C](model-serialization.ua.md)
 
 **`TickDag` визначає, які сигнали мають бути готові перед викликом вузла. `ExecutionTable` задає конкретні дії, номери слотів і порядок виконання для вибраного домену.**
 

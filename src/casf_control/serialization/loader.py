@@ -24,7 +24,12 @@ def _read(path: Path) -> dict[str, Any]:
 
 def load_pipeline(path: str | Path, *, resolve_type: TypeLookup,
                   search_paths: Sequence[str | Path] = ()) -> Pipeline:
-    """Load a root schema and any composite schemas from JSON or YAML files."""
+    """Parse schemas, resolve composite definitions, then build fresh nodes.
+
+    Search paths provide reusable composite documents. Leaf names are resolved
+    through the application's ``resolve_type`` callback; this keeps package
+    loading independent of an application's operator registry.
+    """
     path = Path(path).resolve()
     document = _read(path)
     if document.get("format") == MODEL_FORMAT:

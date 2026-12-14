@@ -51,7 +51,12 @@ class Node:
             yield from child.walk()
 
     def start(self, *, history_limit: int | None = None, trace_nodes: bool = True) -> ExecutionSession:
-        """Start an independent run using this node's current state and port contracts."""
+        """Start an independent run from this node or subtree.
+
+        The copied tree inherits domain/unit context from its ancestors, but
+        runtime state, channels, and checkpoints belong to the new session.
+        The authored tree is not bound to that session.
+        """
         from .execution import ExecutionSession
 
         contexts: list[Pipeline] = []

@@ -1,4 +1,11 @@
-"""Graph construction, resolution, planning, and transformation."""
+"""Turn authored pipelines into checked graphs and executable schedules.
+
+The main path is ``build_pipeline`` → ``resolve_pipeline`` →
+``build_tick_dag`` → ``compile_pipeline``. Resolution keeps names and types
+visible; planning classifies time dependencies; compilation assigns numeric
+slots and per-domain instruction rows. The package also exposes graph views
+and slicing operations.
+"""
 
 from .builder import build_pipeline
 from .export import expanded_graph, operator_config

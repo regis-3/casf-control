@@ -22,7 +22,13 @@ def _unique_name(preferred: str, names: Collection[str]) -> str:
 
 
 class _DomainSlice:
-    """Follow selected inputs back to their declared links and parent ports."""
+    """Rebuild one domain as a local pipeline with explicit input boundaries.
+
+    Internal nodes and links are copied. CDC inputs are represented at the
+    slice boundary so the application can feed samples between domain steps.
+    The traversal follows selected inputs back to their declared links and
+    parent ports.
+    """
 
     def __init__(self, resolved: ResolvedPipeline, domain: str | None) -> None:
         self.resolved = resolved
@@ -150,11 +156,22 @@ class _DomainSlice:
 
 
 def slice_domain(model: Pipeline | ResolvedPipeline, domain: str | None) -> Pipeline:
-    """Select one execution domain and buffer its incoming CDC at model ports."""
+    """Select a domain while preserving channel semantics at its boundary.
+
+    The returned model runs independently. Its incoming CDC is attached to
+    model ports, where the application can queue samples between ``step`` calls.
+    """
     return _DomainSlice(build_tick_dag(model).resolved_pipeline, domain).build()
 
 
 class _UnitSlice:
+    """Cut a resolved model at deployment-unit boundaries.
+
+    Nodes assigned to the target unit are copied into the result. Signals
+    crossing from other units become inputs; signals consumed elsewhere
+    become outputs. CDC metadata is retained as a boundary contract for the
+    application adapter that connects the independently deployed parts.
+    """
     def __init__(self, dag: TickDag, target: str) -> None:
         self.resolved_pipeline = resolved = dag.resolved_pipeline
         self.calls = dag.calls
@@ -282,7 +299,11 @@ class _UnitSlice:
 
 
 def slice_unit(model: Pipeline, target_unit: str) -> Pipeline:
-    """Build an independently executable tree and describe CDC at its boundary."""
+    """Build an executable unit slice and expose its external contracts.
+
+    This describes the cut; it does not create transport or schedule units.
+    The application implements ``boundary_cdc`` between them.
+    """
     if model.boundary_cdc:
         if model.unit == target_unit:
             return model

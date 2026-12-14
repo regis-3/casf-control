@@ -1,4 +1,8 @@
-"""Data records for compiled instructions, signal dependencies, and domain timing."""
+"""Backend-neutral records between graph planning and execution backends.
+
+The planner produces these records; Python consumes them directly and the C
+compiler maps the same actions and slots to static tables or a binary schema.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +20,12 @@ from .schema import BoundaryCdc
 
 @dataclass(frozen=True)
 class Instruction:
-    """A node action with numeric signal slots."""
+    """One node action bound to flat signal slots.
+
+    ``kind`` distinguishes an ordinary call from the separate read/store rows
+    used by ``UnitDelay``. The node reference carries behavior; slot numbers
+    carry the data path.
+    """
 
     path: str
     node: Node
@@ -28,7 +37,7 @@ class Instruction:
 
 @dataclass(frozen=True)
 class CdcInstruction:
-    """A channel action bound to its route and signal slot."""
+    """One CDC phase action: advance, read, or write a channel route."""
 
     kind: Literal["cdc_advance", "cdc_read", "cdc_write"]
     route: _Route
@@ -44,7 +53,11 @@ class _DomainStep:
 
 @dataclass(frozen=True)
 class TickDependencies:
-    """Named input sources for one instruction, grouped by when they are available."""
+    """Named inputs grouped by availability at the start of a domain tick.
+
+    ``same_tick_outputs`` impose topological ordering. Model inputs, CDC reads,
+    and previous delay outputs are supplied by the caller or earlier phases.
+    """
 
     model_inputs: tuple[str, ...]
     cdc_reads: tuple[str, ...]
@@ -54,6 +67,8 @@ class TickDependencies:
 
 @dataclass(frozen=True)
 class DomainTiming:
+    """Validated ``dt`` policy; this clamps a step but never schedules it."""
+
     default_dt: float | None
     min_dt: float
     max_dt: float
@@ -77,7 +92,7 @@ class DomainTiming:
 
 @dataclass(frozen=True)
 class TickDag:
-    """Named current-tick dependencies and their deterministic evaluation order."""
+    """Resolved topology plus the named dependency order for one model."""
 
     resolved_pipeline: ResolvedPipeline
     calls: tuple[_Call, ...]
@@ -89,7 +104,12 @@ class TickDag:
 
 @dataclass(frozen=True)
 class ExecutionTable:
-    """Compiled slot bindings, domain schedules, and signal metadata."""
+    """Backend-neutral executable plan shared by Python and C exporters.
+
+    ``signal_slots`` maps semantic signal names to value-array positions.
+    ``domain_steps`` maps a domain to row indices in ``instructions``; rows
+    and slots are different index spaces.
+    """
 
     dag: TickDag
     names: tuple[str, ...]

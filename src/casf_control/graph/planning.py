@@ -16,7 +16,13 @@ from .resolver import resolve_pipeline
 
 
 def build_tick_dag(root: Pipeline | ResolvedPipeline) -> TickDag:
-    """Classify input dependencies and order each domain's current-tick calls."""
+    """Separate same-tick dependencies from values supplied across time.
+
+    Only ``UnitDelay`` outputs and CDC reads are previous/buffered values;
+    other stateful nodes still depend on their current inputs. Calls are then
+    topologically ordered inside each domain, with delay stores placed after
+    their current inputs are available.
+    """
     resolved = resolve_pipeline(root) if isinstance(root, Pipeline) else root
     if resolved.resolution_error is not None:
         raise ValueError(resolved.resolution_error)
@@ -37,7 +43,12 @@ def build_tick_dag(root: Pipeline | ResolvedPipeline) -> TickDag:
 
 
 def compile_pipeline(root: Pipeline | ResolvedPipeline | TickDag) -> ExecutionTable:
-    """Bind a tick DAG to numbered signal slots and domain schedules."""
+    """Lower named dependencies into slot indices and ordered domain rows.
+
+    Slot numbering follows first appearance in the resolved input/call/route
+    sequence, giving Python and C one stable mapping. Rows are grouped by
+    domain and include channel and delay actions as well as node calls.
+    """
     dag = root if isinstance(root, TickDag) else build_tick_dag(root)
     resolved = dag.resolved_pipeline
     calls = dag.calls
@@ -65,6 +76,7 @@ def _tick_dependencies(
     routes: list[_Route],
     delay_nodes: Mapping[str, UnitDelay],
 ) -> dict[str, TickDependencies]:
+    """Classify every input by when the executor can make it available."""
     channel_outputs = {route.destination for route in routes}
     delay_outputs = {signal for call in calls if call.path in delay_nodes for signal in call.outputs}
     dependencies = {}
@@ -120,6 +132,12 @@ def _order_calls(calls: tuple[_Call, ...], dependencies: Mapping[str, TickDepend
 def _bind_domain_steps(dag: TickDag, signal_slots: Mapping[str, int]) -> tuple[
     tuple[Instruction | CdcInstruction, ...], dict[str | None, _DomainStep],
 ]:
+    """Emit rows in the tick protocol's required phase order.
+
+    For each domain: advance producer-side unit delays, read incoming CDC,
+    expose UnitDelay's old output, run calls and delay stores, then write CDC
+    outputs. The executor can run this flat sequence without resolving names.
+    """
     advances: dict[str | None, list[CdcInstruction]] = defaultdict(list)
     reads: dict[str | None, list[CdcInstruction]] = defaultdict(list)
     writes: dict[str | None, list[CdcInstruction]] = defaultdict(list)
