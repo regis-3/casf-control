@@ -397,14 +397,17 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
         self.assertAlmostEqual(checkpoints[300]["temperature"], 21.048131969, delta=1e-5)
 
     def test_fifo_overflow_and_pulse_consumption_agree_in_python_and_c(self):
-        model = Pipeline("crossing", ("x",), ("fifo", "pulse"))
+        model = Pipeline("crossing", ("x",), ("fifo", "pulse", "latch"))
         model.domains = {"fast": {}, "slow": {}}
         model.add(producer := Gain("producer"), inputs={"in": "in.x"})
         producer.domain = "fast"
-        for mode in ("fifo", "pulse"):
+        for mode in ("fifo", "pulse", "latch"):
             model.add(consumer := Gain(mode))
             consumer.domain = "slow"
-            model.connect("producer.out", f"{mode}.in", cdc={"type": mode, "init": -5.0, "capacity": 2})
+            cdc = {"type": mode, "init": -5.0}
+            if mode == "fifo":
+                cdc["capacity"] = 2
+            model.connect("producer.out", f"{mode}.in", cdc=cdc)
             model.expose(mode, f"{mode}.out")
 
         session = model.start()
@@ -416,21 +419,23 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
             port = PortValue(constants["IN_X"], sample)
             self.assertTrue(c_model.cs_test_step_io(fast, 0.0, False, ctypes.byref(port), 1, None, 0))
 
-        def read(fifo, pulse):
-            outputs = (PortValue * 2)(PortValue(constants["OUT_FIFO"], 0.0), PortValue(constants["OUT_PULSE"], 0.0))
+        def read(fifo, pulse, latch):
+            outputs = (PortValue * 3)(PortValue(constants["OUT_FIFO"], 0.0),
+                                      PortValue(constants["OUT_PULSE"], 0.0),
+                                      PortValue(constants["OUT_LATCH"], 0.0))
             self.assertTrue(c_model.cs_test_step_io(slow, 0.0, False, None, 0, outputs, len(outputs)))
-            self.assertEqual(session.step(domain="slow"), {"fifo": fifo, "pulse": pulse})
-            self.assertEqual((outputs[0].value, outputs[1].value), (fifo, pulse))
+            self.assertEqual(session.step(domain="slow"), {"fifo": fifo, "pulse": pulse, "latch": latch})
+            self.assertEqual(tuple(value.value for value in outputs), (fifo, pulse, latch))
 
-        read(-5.0, -5.0)
+        read(-5.0, -5.0, -5.0)
         for sample in (1.0, 2.0, 3.0):
             write(sample)
-        read(2.0, 3.0)
-        read(3.0, -5.0)
-        read(3.0, -5.0)
+        read(2.0, 3.0, 3.0)
+        read(3.0, -5.0, 3.0)
+        read(3.0, -5.0, 3.0)
         write(4.0)
-        read(4.0, 4.0)
-        read(4.0, -5.0)
+        read(4.0, 4.0, 4.0)
+        read(4.0, -5.0, 4.0)
 
     def test_failed_tick_preserves_fifo_input_and_named_signals(self):
         model = Pipeline("filter", inputs=("sample", "bias"), outputs=("raw", "filtered"))

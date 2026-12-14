@@ -71,7 +71,7 @@ Run `python3 examples/fifo_domains.py`. Three writes enqueue `1.0`, `2.0`, and `
 
 | Channel policy | What the receiving tick can read |
 | --- | --- |
-| `zoh` | Latest written sample |
+| `zoh`, `latch` | Latest written sample. `latch` is an alias for `zoh` |
 | `fifo` | Oldest queued sample. On overflow, the oldest is discarded. An empty queue holds the last read sample or the initial sample |
 | `unit_delay` | A sample becomes visible at the start of the next producer-domain tick |
 | `pulse` | Latest unread sample once, then the initial value |

@@ -51,6 +51,8 @@ class CdcSpec:
             raise ValueError(f"CDC has unknown type {self.type!r}")
         if self.capacity is not None and (type(self.capacity) is not int or self.capacity < 1):
             raise ValueError("CDC capacity must be a positive integer")
+        if self.capacity is not None and self.type != "fifo":
+            raise ValueError("CDC capacity is only valid for fifo")
         if (self.domain is not _CdcDomainDefault.OMITTED and self.domain is not None
                 and not is_name(self.domain)):
             raise ValueError("CDC domain must be a non-empty name without dots or surrounding spaces, or null")

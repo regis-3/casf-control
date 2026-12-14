@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from control_model import Gain, PID, export_node_schema, load_pipeline
+from control_model import Gain, PID, Pipeline, export_node_schema, load_pipeline
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,9 +74,9 @@ int main(int argc, char **argv) {
     static CsInstruction instructions[2];
     static uint32_t rows[2], inputs[1], outputs[1];
     static CsDomainDesc domains[1];
-    static const char *names[3];
-    static CsValueType types[3];
-    static CsValue pool[3], pending[3];
+    static const char *names[4];
+    static CsValueType types[4];
+    static CsValue pool[4], pending[4];
     const CsNodeTarget targets[] = {
         {.node = &pid.node, .schema = &CsPidSchema, .size = sizeof pid},
         {.node = &gain.node, .schema = &CsGainSchema, .size = sizeof gain},
@@ -84,7 +84,7 @@ int main(int argc, char **argv) {
     const CsSchemaStorage storage = {
         .instructions = instructions, .domain_rows = rows, .instruction_capacity = 2,
         .domains = domains, .domain_capacity = 1, .signal_names = names, .slot_types = types,
-        .pool = pool, .pending_pool = pending, .slot_capacity = 3,
+        .pool = pool, .pending_pool = pending, .slot_capacity = 4,
         .input_slots = inputs, .input_capacity = 1, .output_slots = outputs, .output_capacity = 1,
     };
     const size_t length = read_schema(argv[1], data, sizeof data);
@@ -112,6 +112,79 @@ int main(int argc, char **argv) {
             ], capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stderr)
             run = subprocess.run([executable, schema, changed], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_load_latch_channel_from_schema_as_zoh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            model = Pipeline("Latch", inputs=("x",), outputs=("y",))
+            model.domains = {"fast": {}, "slow": {}}
+            producer = Gain("producer")
+            producer.domain = "fast"
+            consumer = Gain("consumer")
+            consumer.domain = "slow"
+            model.add(producer, inputs={"in": "in.x"})
+            model.add(consumer)
+            model.connect("producer.out", "consumer.in", cdc={"type": "latch", "init": -5.0})
+            model.expose("y", "consumer.out")
+            schema = export_node_schema(model, work / "latch.csn")
+            harness = work / "check_latch.c"
+            harness.write_text(r'''
+#include <assert.h>
+#include <stdio.h>
+#include "cs_runtime.h"
+#include "cs_node_schema.h"
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    static uint8_t data[512];
+    FILE *file = fopen(argv[1], "rb");
+    assert(file);
+    size_t length = fread(data, 1, sizeof data, file);
+    assert(feof(file) && !ferror(file));
+    fclose(file);
+    static CsGain producer, consumer;
+    static CsSchemaSession session;
+    static CsInstruction instructions[2];
+    static uint32_t rows[2], inputs[1], outputs[1];
+    static CsDomainDesc domains[2];
+    static const char *names[4];
+    static CsValueType types[4];
+    static CsValue pool[4], pending[4];
+    static CsCdcDesc channels[1];
+    static CsCdcState states[1], pending_states[1];
+    const CsNodeTarget targets[] = {
+        {.node = &producer.node, .schema = &CsGainSchema, .size = sizeof producer},
+        {.node = &consumer.node, .schema = &CsGainSchema, .size = sizeof consumer},
+    };
+    const CsSchemaStorage storage = {
+        .instructions = instructions, .domain_rows = rows, .instruction_capacity = 2,
+        .domains = domains, .domain_capacity = 2, .signal_names = names, .slot_types = types,
+        .pool = pool, .pending_pool = pending, .slot_capacity = 4,
+        .input_slots = inputs, .input_capacity = 1, .output_slots = outputs, .output_capacity = 1,
+        .channels = channels, .states = states, .pending_states = pending_states, .channel_capacity = 1,
+    };
+    assert(cs_schema_session_load(&session, data, length, targets, 2, &storage));
+    uint32_t fast, slow, input, output;
+    assert(cs_schema_session_domain(&session, "fast", &fast));
+    assert(cs_schema_session_domain(&session, "slow", &slow));
+    assert(cs_schema_session_port(&session, false, "x", &input));
+    assert(cs_schema_session_port(&session, true, "y", &output));
+    const CsPortValue sample = {.slot = input, .value = cs_f32(2.0f)};
+    assert(cs_execution_session_step(&session.execution, fast, 0.0f, true, &sample, 1, NULL, 0));
+    CsPortValue result = {.slot = output};
+    assert(cs_execution_session_step(&session.execution, slow, 0.0f, true, NULL, 0, &result, 1));
+    assert(result.value.type == CS_VALUE_F32 && result.value.as.f32 == 2.0f);
+    return 0;
+}
+''', encoding="utf-8")
+            runtime = ROOT / "c_runtime"
+            compiled = subprocess.run([
+                "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
+                "-I", runtime, harness, *sorted(runtime.glob("*.c")), "-lm", "-o", work / "check_latch",
+            ], capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            run = subprocess.run([work / "check_latch", schema], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
 
 

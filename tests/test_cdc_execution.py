@@ -16,8 +16,10 @@ def crossing(mode, *, capacity=2):
     consumer.domain = "slow"
     model.add(producer, inputs={"in": "in.x"})
     model.add(consumer)
-    model.connect("producer.out", "consumer.in",
-                  cdc={"type": mode, "init": -5.0, "capacity": capacity})
+    cdc = {"type": mode, "init": -5.0}
+    if mode == "fifo":
+        cdc["capacity"] = capacity
+    model.connect("producer.out", "consumer.in", cdc=cdc)
     model.expose("y", "consumer.out")
     return model
 
@@ -76,11 +78,19 @@ class CdcExecutionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"input sample\.valid.*bool"):
             session.step({"sample": {"temperature": 26.0, "valid": 1}}, 0.02, domain="fast")
         self.assertEqual(session.snapshot(), previous)
-
         receiver = slice_unit(model, "receiver")
         received = deserialize_model(serialize_model(receiver), resolve_type=lookup)
         self.assertEqual(received.boundary_cdc, receiver.boundary_cdc)
         self.assertEqual(received.boundary_cdc[0].dtype, sample_type)
+
+    def test_latch_is_zoh_alias_and_rejects_fifo_capacity(self):
+        session = ExecutionSession(crossing("latch"))
+        self.assertEqual(session.step({}, 0.02, domain="slow")["y"], -5.0)
+        session.step({"x": 3.0}, 0.01, domain="fast")
+        self.assertEqual(session.step({}, 0.02, domain="slow")["y"], 3.0)
+        self.assertEqual(session.step({}, 0.02, domain="slow")["y"], 3.0)
+        with self.assertRaisesRegex(ValueError, "capacity is only valid for fifo"):
+            CdcSpec("latch", capacity=2)
 
     def test_typed_samples_survive_table_execution_and_restore(self):
         port_types = {"enabled": "bool", "count": "u32", "reading": "f64"}
