@@ -66,7 +66,7 @@ static {{ row.node.type.struct }} {{ row.node.name }} = {
         .to_domain = {{ channel.to_domain }}u,
         .fifo_offset = {{ channel.fifo_offset }}u,
         .fifo_capacity = {{ channel.fifo_capacity }}u,
-        .init = {{ channel.init | c_value }},
+        .init = {{ channel.init | c_value(channel.dtype) }},
     }
 {%- endcall %}
 
@@ -94,7 +94,7 @@ static const char *const signal_names[] = {
 {% endfor %}
 };
 
-{% call(kind) array('CsValueType', 'slot_types', layout.slot_types) %}{{ kind }}{% endcall %}
+{% call(kind) array('CsValueType', 'slot_types', layout.slot_types) %}{{ kind | c_type }}{% endcall %}
 
 static const CsExecutionPlan plan = {
     .rows = instructions,

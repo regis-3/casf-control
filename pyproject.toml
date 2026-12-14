@@ -5,7 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "control-model"
 version = "0.1.0"
-description = "Composable Python control nodes and execution sessions"
+description = "Typed control models for Python and portable C"
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["Jinja2>=3.1,<4", "PyYAML>=6,<7"]
 

@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from control_model import (ExecutionSession, TemperatureRelay,
-                           encode_temperature_sample, export_node_schema, load_pipeline, slice_domain, slice_unit)
+from control_model import ExecutionSession, encode_sample, export_node_schema, load_pipeline, slice_domain, slice_unit
+from examples.temperature_sample import TEMPERATURE_SAMPLE, TemperatureRelay
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,10 +33,10 @@ class TemperatureGraphTests(unittest.TestCase):
             _, generated = session.export_c(work, "sampling")
             _, buffered = buffered_model.start().export_c(work, "sampling_receiver")
             (work / "sample.h").write_text(
-                self._sample_array("older", encode_temperature_sample(older))
-                + self._sample_array("newer", encode_temperature_sample(newer))
-                + self._sample_array("expected_start", encode_temperature_sample(start))
-                + self._sample_array("expected_latest", encode_temperature_sample(latest)),
+                self._sample_array("older", encode_sample(TEMPERATURE_SAMPLE, older))
+                + self._sample_array("newer", encode_sample(TEMPERATURE_SAMPLE, newer))
+                + self._sample_array("expected_start", encode_sample(TEMPERATURE_SAMPLE, start))
+                + self._sample_array("expected_latest", encode_sample(TEMPERATURE_SAMPLE, latest)),
                 encoding="utf-8",
             )
             source = work / "check.c"
@@ -76,24 +76,25 @@ static size_t read_schema(const char *path, uint8_t *data, size_t capacity) {
     return length;
 }
 
+static void check_value(CsValue sample, const uint8_t expected_wire[]) {
+    assert(sample.type == SAMPLING_TYPE_IN_RAW);
+    assert(memcmp(sample.as.fields, expected_wire, sizeof older) == 0);
+}
+
 static void check_sample(const CsSchemaSession *session, const uint8_t expected_wire[]) {
-    CsTemperatureSample expected;
     CsValue sample;
     uint32_t slot;
-    assert(cs_temperature_sample_decode(expected_wire, CS_TEMPERATURE_SAMPLE_WIRE_SIZE, &expected));
     assert(cs_schema_session_port(session, true, "measured", &slot));
     assert(cs_execution_session_get_output(&session->execution, slot, &sample));
-    assert(sample.type == CS_VALUE_TEMPERATURE);
-    assert(sample.as.temperature.temperature == expected.temperature &&
-           sample.as.temperature.valid == expected.valid);
+    check_value(sample, expected_wire);
 }
 
 static bool receive(CsSchemaSession *session, const char *name, const uint8_t *data, size_t length) {
-    CsTemperatureSample sample;
+    CsValue sample;
     uint32_t slot;
-    return cs_temperature_sample_decode(data, length, &sample) &&
-           cs_schema_session_port(session, false, name, &slot) &&
-           cs_execution_session_set_input(&session->execution, slot, cs_temperature(sample));
+    return cs_schema_session_port(session, false, name, &slot) &&
+           cs_value_decode(session->plan.slot_types[slot], data, length, &sample) &&
+           cs_execution_session_set_input(&session->execution, slot, sample);
 }
 
 static bool step(CsSchemaSession *session, const char *name, float dt) {
@@ -104,24 +105,23 @@ static bool step(CsSchemaSession *session, const char *name, float dt) {
 
 static void check_generated(void) {
     assert(sampling_init());
-    CsTemperatureSample sample;
-    assert(cs_temperature_sample_decode(newer, sizeof newer, &sample));
-    const CsPortValue input = {.slot = SAMPLING_IN_RAW, .value = cs_temperature(sample)};
+    CsValue sample, field;
+    assert(cs_value_decode(SAMPLING_TYPE_IN_RAW, newer, sizeof newer, &sample));
+    assert(cs_value_field(&sample, 0, &field) && field.type == CS_VALUE_F32 && field.as.f32 == 25.5f);
+    assert(cs_value_field(&sample, 1, &field) && field.type == CS_VALUE_BOOL && !field.as.boolean);
+    assert(!cs_value_field(&sample, 2, &field));
+    const CsPortValue input = {.slot = SAMPLING_IN_RAW, .value = sample};
     CsPortValue output = {.slot = SAMPLING_OUT_MEASURED};
     assert(sampling_step_io(SAMPLING_DOMAIN_PLANT_50HZ, 0.02f, true, &input, 1, NULL, 0));
     assert(sampling_step_io(SAMPLING_DOMAIN_SENSOR_25HZ, 0.04f, true, NULL, 0, &output, 1));
-    assert(output.value.type == CS_VALUE_TEMPERATURE);
-    assert(output.value.as.temperature.temperature == sample.temperature);
-    assert(output.value.as.temperature.valid == sample.valid);
+    check_value(output.value, newer);
 
     assert(sampling_receiver_init());
-    assert(sampling_receiver_write_input(SAMPLING_RECEIVER_IN_SAMPLE, cs_temperature(sample)));
+    assert(sampling_receiver_write_input(SAMPLING_RECEIVER_IN_SAMPLE, sample));
     CsPortValue received = {.slot = SAMPLING_RECEIVER_OUT_MEASURED};
     assert(sampling_receiver_step_io(SAMPLING_RECEIVER_DOMAIN_SENSOR_25HZ, 0.04f, true,
                                     NULL, 0, &received, 1));
-    assert(received.value.type == CS_VALUE_TEMPERATURE);
-    assert(received.value.as.temperature.temperature == sample.temperature);
-    assert(received.value.as.temperature.valid == sample.valid);
+    check_value(received.value, newer);
 }
 
 int main(int argc, char **argv) {
@@ -139,8 +139,8 @@ int main(int argc, char **argv) {
     static CsCdcState states[1], pending_states[1];
     static CsSchemaSession session;
     const CsNodeTarget targets[] = {
-        {.node = &nodes[0], .schema = &CsTemperatureRelaySchema, .size = sizeof(CsNode)},
-        {.node = &nodes[1], .schema = &CsTemperatureRelaySchema, .size = sizeof(CsNode)},
+        {.node = &nodes[0], .schema = &CsRelaySchema, .size = sizeof(CsNode)},
+        {.node = &nodes[1], .schema = &CsRelaySchema, .size = sizeof(CsNode)},
     };
     const CsSchemaStorage storage = {
         .instructions = instructions, .domain_rows = rows, .instruction_capacity = ARRAY_SIZE(rows),
@@ -163,7 +163,7 @@ int main(int argc, char **argv) {
 
     CsCdcState state;
     assert(cs_execution_session_read_channel(&session.execution, "TemperatureSampling:link:1", &state));
-    assert(state.current.type == CS_VALUE_TEMPERATURE && state.current.as.temperature.temperature == 25.5f);
+    check_value(state.current, expected_latest);
 
     const size_t receiver_size = read_schema(argv[2], receiver, sizeof receiver);
     assert(cs_schema_session_load(&session, receiver, receiver_size, targets, 1, &storage));
@@ -179,7 +179,7 @@ int main(int argc, char **argv) {
     check_sample(&session, older);
     assert(receive(&session, "sample", newer, sizeof newer));
     assert(!receive(&session, "sample", older, sizeof older - 1));
-    uint8_t invalid[CS_TEMPERATURE_SAMPLE_WIRE_SIZE];
+    uint8_t invalid[sizeof older];
     memcpy(invalid, older, sizeof invalid);
     invalid[4] = 2;
     assert(!receive(&session, "sample", invalid, sizeof invalid));
@@ -195,7 +195,7 @@ int main(int argc, char **argv) {
     assert(step(&session, "sensor_25hz", 0.04f));
     check_sample(&session, older);
     assert(cs_execution_session_read_channel(&session.execution, "TemperatureSampling:link:1", &state));
-    assert(state.current.type == CS_VALUE_TEMPERATURE && state.current.as.temperature.valid);
+    check_value(state.current, older);
     return 0;
 }
 '''

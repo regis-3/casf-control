@@ -100,7 +100,7 @@ float cs_pid_step(float error, float dt, const CsPidParams *params, CsPidState *
     return output;
 }
 
-static CsValue temperature_relay(CsNode *node, const CsValue *inputs, float dt) {
+static CsValue relay_step(CsNode *node, const CsValue *inputs, float dt) {
     (void)node;
     (void)dt;
     return inputs[0];
@@ -152,8 +152,8 @@ const CsNodeType CsUnitDelayType = {
     .previous_output = unit_delay_previous,
 };
 
-const CsNodeType CsTemperatureRelayType = {
-    .sample_type = CS_VALUE_TEMPERATURE,
+const CsNodeType CsRelayType = {
+    .sample_type = CS_VALUE_EMPTY,
     .input_count = 1,
-    .step = temperature_relay,
+    .step = relay_step,
 };

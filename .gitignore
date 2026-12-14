@@ -121,4 +121,5 @@ $RECYCLE.BIN/
 
 
 config/local/
-outdated/config/local/
+/outdated/
+*.egg-info/

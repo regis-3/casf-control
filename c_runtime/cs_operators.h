@@ -65,6 +65,6 @@ extern const CsNodeType CsClampType;
 extern const CsNodeType CsAdderType;
 extern const CsNodeType CsIntegratorType;
 extern const CsNodeType CsUnitDelayType;
-extern const CsNodeType CsTemperatureRelayType;
+extern const CsNodeType CsRelayType;
 
 #endif /* CS_OPERATORS_H */

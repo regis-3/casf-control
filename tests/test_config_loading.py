@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 
 from control_model import (Adder, Clamp, ExecutionSession, Gain, Integrator,
-                           PID, Pipeline, Subtractor, UnitDelay,
-                           deserialize_model, expanded_graph, export_node_schema, load_pipeline, serialize_model,
+                           PID, Pipeline, Relay, StructType, Subtractor, UnitDelay,
+                           deserialize_model, encode_sample, expanded_graph, export_node_schema, load_pipeline, serialize_model,
                            slice_unit)
 from control_model.cdc import create_channel
 
@@ -19,11 +19,13 @@ TYPES = {cls.type_name: cls for cls in (Adder, Clamp, Gain, Integrator, PID, Sub
 
 
 class ValuePayload(ctypes.Union):
-    _fields_ = [("f32", ctypes.c_float), ("storage", ctypes.c_uint32 * 2)]
+    _fields_ = [("f32", ctypes.c_float), ("f64", ctypes.c_double),
+                ("i32", ctypes.c_int32), ("u32", ctypes.c_uint32), ("bool", ctypes.c_bool),
+                ("fields", ctypes.c_uint8 * 24)]
 
 
 class CValue(ctypes.Structure):
-    _fields_ = [("kind", ctypes.c_int), ("payload", ValuePayload)]
+    _fields_ = [("kind", ctypes.c_uint32), ("payload", ValuePayload)]
 
 
 class PortValue(ctypes.Structure):
@@ -72,6 +74,91 @@ class ConfigLoadingTests(unittest.TestCase):
                                             ctypes.POINTER(PortValue), ctypes.c_uint32,
                                             ctypes.POINTER(PortValue), ctypes.c_uint32]
         return c_model, constants
+
+    def test_scalar_relay_and_cdc_share_the_python_slot_types(self):
+        initial = {"f32": 0.25, "f64": 1e100, "i32": -2**31, "u32": 2**32 - 1, "bool": True}
+        samples = {"f32": 0.1, "f64": -1e100, "i32": 2**31 - 1, "u32": 0, "bool": False}
+        ports = {dtype: dtype for dtype in initial}
+        model = Pipeline("TypedSignals", ports, ports)
+        for dtype in ports:
+            relay = type("TypedRelay", (Relay,), {"input_types": {"sample": dtype},
+                                                 "output_types": {"sample": dtype}})
+            producer = model.add(relay(f"source_{dtype}"))
+            node = model.add(relay(f"relay_{dtype}"))
+            model.connect(f"in.{dtype}", f"{producer.id}.sample")
+            model.connect(f"{producer.id}.sample", f"{node.id}.sample", cdc={"type": "zoh", "init": initial[dtype]})
+            model.connect(f"{node.id}.sample", f"out.{dtype}")
+        session = model.start()
+        c_model, constants = self._compile_c(session, """
+#include "c_runtime/cs_node_schema.h"
+
+enum { PORTS = 5, ROWS = 10, SLOTS = 20, CHANNELS = 5 };
+static CsSchemaSession schema;
+static CsNode nodes[ROWS];
+static CsInstruction instructions[ROWS];
+static uint32_t rows[ROWS], inputs[PORTS], outputs[PORTS];
+static CsDomainDesc domains[1];
+static const char *names[SLOTS];
+static CsValueType types[SLOTS];
+static CsValue pool[SLOTS], pending[SLOTS];
+static CsCdcDesc channels[CHANNELS];
+static CsCdcState states[CHANNELS], pending_states[CHANNELS];
+
+bool load_typed_schema(const uint8_t *data, size_t length) {
+    CsNodeTarget targets[ROWS];
+    for (size_t i = 0; i < ROWS; ++i)
+        targets[i] = (CsNodeTarget){.node = &nodes[i], .schema = &CsRelaySchema, .size = sizeof(CsNode)};
+    const CsSchemaStorage storage = {
+        .instructions = instructions, .domain_rows = rows, .instruction_capacity = ROWS,
+        .domains = domains, .domain_capacity = 1,
+        .signal_names = names, .slot_types = types, .pool = pool, .pending_pool = pending,
+        .slot_capacity = SLOTS, .input_slots = inputs, .input_capacity = PORTS,
+        .output_slots = outputs, .output_capacity = PORTS,
+        .channels = channels, .states = states, .pending_states = pending_states, .channel_capacity = CHANNELS,
+    };
+    return cs_schema_session_load(&schema, data, length, targets, ROWS, &storage);
+}
+
+bool run_typed_schema(uint32_t domain, float dt, bool has_dt, const CsPortValue *in,
+                      uint32_t input_count, CsPortValue *out, uint32_t output_count) {
+    return cs_execution_session_step(&schema.execution, domain, dt, has_dt, in, input_count, out, output_count);
+}
+""")
+        with tempfile.TemporaryDirectory() as directory:
+            payload = export_node_schema(model, Path(directory, "typed.csn")).read_bytes()
+        data = ctypes.create_string_buffer(payload)
+        c_model.load_typed_schema.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        c_model.load_typed_schema.restype = ctypes.c_bool
+        self.assertTrue(c_model.load_typed_schema(data, len(payload)))
+        c_model.run_typed_schema.argtypes = c_model.cs_test_step_io.argtypes
+        c_model.run_typed_schema.restype = ctypes.c_bool
+
+        def compare(frame):
+            inputs = (PortValue * len(frame))()
+            for (dtype, sample), item in zip(frame.items(), inputs):
+                kind = constants[f"TYPE_IN_{dtype.upper()}"]
+                item.slot = constants[f"IN_{dtype.upper()}"]
+                item.sample = CValue(kind, ValuePayload(**{dtype: sample}))
+            reference = session.step(frame, 1.0)
+            for step in (c_model.cs_test_step_io, c_model.run_typed_schema):
+                outputs = (PortValue * len(ports))()
+                for dtype, output in zip(ports, outputs):
+                    output.slot = constants[f"OUT_{dtype.upper()}"]
+                self.assertTrue(step(constants["DOMAIN_DEFAULT"], 1.0, True,
+                                     inputs, len(inputs), outputs, len(outputs)))
+                for dtype, output in zip(ports, outputs):
+                    self.assertEqual(output.sample.kind, constants[f"TYPE_OUT_{dtype.upper()}"])
+                    self.assertEqual(getattr(output.sample.payload, dtype), reference[dtype])
+
+        compare(initial)
+        compare(samples)
+        compare({})
+        packet = StructType("DriveFrame", {"delta": "i32", "count": "u32", "valid": "bool", "gain": "f64"})
+        self.assertEqual(encode_sample(packet, {"delta": -1, "count": 2, "valid": True, "gain": 0.5}),
+                         bytes.fromhex("ff ff ff ff 02 00 00 00 01 00 00 00 00 00 00 e0 3f"))
+        large = StructType("Large", {f"value{i}": "f64" for i in range(4)})
+        with self.assertRaisesRegex(ValueError, "24 bytes"):
+            encode_sample(large, {name: 0.0 for name, _ in large.fields})
 
     def test_energy_meter_runs_from_json(self):
         model = load_pipeline(CONFIG / "examples/energy/energy_meter.json", resolve_type=TYPES.get)
@@ -244,7 +331,7 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
         self.assertEqual(constants["CDC_COUNT"], 4)
         with tempfile.TemporaryDirectory() as directory:
             payload = export_node_schema(model, Path(directory, "thermal.csn")).read_bytes()
-        self.assertEqual(payload[:4], b"CSN\x05")
+        self.assertEqual(payload[:4], b"CSN\x06")
         data = ctypes.create_string_buffer(payload)
         c_model.load_spi_schema.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
         c_model.load_spi_schema.restype = ctypes.c_bool

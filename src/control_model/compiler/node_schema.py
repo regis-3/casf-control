@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from struct import pack
+from struct import calcsize, pack
 from typing import Any
 
 from ..export import operator_config
 from ..models.execution import DomainTiming, ExecutionTable
-from ..models.ports import TEMPERATURE_SAMPLE, PortType, SignalValue, initial_value, validate_value
+from ..models.ports import PortType, SignalValue, StructType, initial_value, validate_value
 from ..nodes import Pipeline
 from ..numeric import finite_f32
 from ..planning import compile_pipeline
@@ -16,29 +16,37 @@ from ..planning import compile_pipeline
 _CDC_MODES = {"zoh": 0, "latch": 0, "unit_delay": 1, "fifo": 2, "pulse": 3}
 
 
-def encode_temperature_sample(sample: SignalValue) -> bytes:
-    """Encode one TemperatureSample SPI payload as little-endian f32 and one bool byte."""
-    fields = validate_value(sample, TEMPERATURE_SAMPLE, "TemperatureSample")
-    assert isinstance(fields, dict)
-    return pack("<fB", fields["temperature"], fields["valid"])
+_SCALAR_TYPES = {"f32": (1, "f"), "f64": (2, "d"), "i32": (3, "i"),
+                 "u32": (4, "I"), "bool": (5, "B")}
+_MAX_STRUCT_FIELDS = 10
+_MAX_STRUCT_BYTES = 24
 
 
 def _type_id(dtype: PortType) -> int:
-    if dtype == "f32":
-        return 1
-    if dtype == TEMPERATURE_SAMPLE:
-        return 2
-    raise ValueError(f"Unsupported C port type {dtype!r}")
+    if isinstance(dtype, StructType):
+        if len(dtype.fields) > _MAX_STRUCT_FIELDS:
+            raise ValueError(f"C type {dtype.name} exceeds {_MAX_STRUCT_FIELDS} fields")
+        if calcsize("<" + "".join(_SCALAR_TYPES[kind][1] for _, kind in dtype.fields)) > _MAX_STRUCT_BYTES:
+            raise ValueError(f"C type {dtype.name} exceeds {_MAX_STRUCT_BYTES} bytes")
+        return 0x80000000 | sum(_SCALAR_TYPES[kind][0] << (3 * i)
+                                for i, (_, kind) in enumerate(dtype.fields))
+    if dtype not in _SCALAR_TYPES:
+        raise ValueError(f"Unsupported C port type {dtype!r}")
+    return _SCALAR_TYPES[dtype][0]
 
 
-def _sample(dtype: PortType, value: SignalValue | None, label: str) -> bytes:
-    kind = _type_id(dtype)
-    sample = validate_value(initial_value(dtype) if value is None else value, dtype, label)
-    if isinstance(sample, dict):
-        payload = pack("<fB", sample["temperature"], sample["valid"])
-    else:
-        payload = pack("<f", sample)
-    return bytes([kind]) + payload
+def encode_sample(dtype: PortType, sample: SignalValue) -> bytes:
+    """Encode a typed sample as little-endian bytes in declared field order."""
+    _type_id(dtype)
+    value = validate_value(sample, dtype, str(dtype))
+    if isinstance(dtype, StructType):
+        assert isinstance(value, dict)
+        return b"".join(pack("<" + _SCALAR_TYPES[kind][1], value[field]) for field, kind in dtype.fields)
+    return pack("<" + _SCALAR_TYPES[dtype][1], value)
+
+
+def _sample(dtype: PortType, value: SignalValue | None) -> bytes:
+    return pack("<I", _type_id(dtype)) + encode_sample(dtype, initial_value(dtype) if value is None else value)
 
 
 def _name(value: str) -> bytes:
@@ -86,7 +94,7 @@ def _boundary(plan: ExecutionTable, domains: dict[str | None, int],
             raise ValueError(f"Unsupported boundary CDC for {entry.port}")
         data += pack("<BHHHBI", outbound, port, domains[entry.producer_domain],
                      domains[entry.consumer_domain], _CDC_MODES[config.type], capacity)
-        data += _sample(entry.dtype, config.init, entry.port)
+        data += _sample(entry.dtype, config.init)
         data += _name(entry.source) + _name(entry.destination)
     return bytes(data)
 
@@ -134,13 +142,13 @@ def _execution_table(plan: ExecutionTable) -> bytes:
                          plan.signal_slots[route.destination],
                          65535 if route.input_port is not None else domain_ids[route.producer],
                          domain_ids[route.consumer], capacity)
-        channels += _sample(plan.signal_types[route.destination], config.init, route.id)
+        channels += _sample(plan.signal_types[route.destination], config.init)
 
     boundary = _boundary(plan, domain_ids, inputs, outputs)
     output_slots = b"".join(_name(name) + pack("<H", plan.signal_slots[plan.outputs[name]])
                             for name in outputs)
-    names = b"".join(_name(name) + bytes([_type_id(plan.signal_types[name])]) for name in plan.names)
-    return (b"CSN\x05" + _name(model.id) + _optional_name(model.unit) + pack("<6H", *counts) +
+    names = b"".join(_name(name) + pack("<I", _type_id(plan.signal_types[name])) for name in plan.names)
+    return (b"CSN\x06" + _name(model.id) + _optional_name(model.unit) + pack("<6H", *counts) +
             _block(domain_data) + _block(boundary) + _block(output_slots) + _block(names) +
             _block(channels) + instructions)
 

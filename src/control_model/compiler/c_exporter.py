@@ -17,10 +17,10 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 
 from ..export import operator_config
 from ..models.execution import CdcInstruction, ExecutionTable, Instruction
-from ..models.ports import SignalValue, initial_value, validate_value
+from ..models.ports import PortType, SignalValue, StructType, initial_value, validate_value
 from ..numeric import finite_f32
-from ..operators import PID, Adder, Clamp, Gain, Integrator, Subtractor, TemperatureRelay, UnitDelay
-from .node_schema import _type_id
+from ..operators import PID, Adder, Clamp, Gain, Integrator, Relay, Subtractor, UnitDelay
+from .node_schema import _type_id, encode_sample
 from .models import (
     CLayout,
     CNode,
@@ -33,7 +33,7 @@ from .models import (
     TickRow,
 )
 
-_ARTIFACT_VERSION = 12
+_ARTIFACT_VERSION = 13
 _UINT32_MAX = 2**32 - 1
 _CDC_MODES = {
     "zoh": "CS_CDC_ZOH",
@@ -52,7 +52,7 @@ _NODE_TYPES = {
     Integrator: CNodeType("CsIntegrator", "CsIntegratorType"),
     Subtractor: CNodeType("CsNode", "CsSubtractorType"),
     UnitDelay: CNodeType("CsUnitDelay", "CsUnitDelayType"),
-    TemperatureRelay: CNodeType("CsNode", "CsTemperatureRelayType", sample_type="CS_VALUE_TEMPERATURE"),
+    Relay: CNodeType("CsNode", "CsRelayType", sample_type=None),
 }
 
 
@@ -63,8 +63,7 @@ def _append_group(table: list[int], entries: tuple[int, ...]) -> SlotGroup:
 
 
 def _layout(plan: ExecutionTable) -> CLayout:
-    type_names = {1: "CS_VALUE_F32", 2: "CS_VALUE_TEMPERATURE"}
-    slot_types = tuple(type_names[_type_id(plan.signal_types[name])] for name in plan.names)
+    slot_types = tuple(plan.signal_types[name] for name in plan.names)
     signal_slots = plan.signal_slots
     rows: list[OperatorRow] = []
     config: dict[str, InitialValue] = {}
@@ -76,9 +75,12 @@ def _layout(plan: ExecutionTable) -> CLayout:
         call = node_calls[path]
         node = call.node
         node_type = _NODE_TYPES.get(type(node))
+        if isinstance(node, Relay) and type(node).step is Relay.step:
+            node_type = _NODE_TYPES[Relay]
         if node_type is None or not 1 <= len(call.inputs) <= 2 or len(call.outputs) != 1:
             raise ValueError(f"No C implementation for {call.path} ({node.type_name})")
-        if any(slot_types[slot] != node_type.sample_type for slot in (*call.inputs, *call.outputs)):
+        sample_type = node_type.sample_type or slot_types[call.outputs[0]]
+        if any(slot_types[slot] != sample_type for slot in (*call.inputs, *call.outputs)):
             raise ValueError(f"Port types do not match the C operator at {call.path}")
         native = CNode(f"node_{len(rows)}", node_type)
         params, state = operator_config(node)
@@ -115,6 +117,7 @@ def _layout(plan: ExecutionTable) -> CLayout:
         capacity = (spec.capacity or 8) if spec.type == "fifo" else 0
         if fifo_size + capacity > _UINT32_MAX:
             raise ValueError("CDC FIFO storage exceeds the C slot range")
+        dtype = plan.signal_types[route.destination]
         channels.append(ChannelRow(
             link_id=route.link_id,
             mode=_CDC_MODES[spec.type],
@@ -124,8 +127,8 @@ def _layout(plan: ExecutionTable) -> CLayout:
             to_domain=domain_ids[route.consumer],
             fifo_offset=fifo_size,
             fifo_capacity=capacity,
-            init=validate_value(initial_value(plan.signal_types[route.destination]) if spec.init is None else spec.init,
-                                plan.signal_types[route.destination], route.id),
+            init=validate_value(initial_value(dtype) if spec.init is None else spec.init, dtype, route.id),
+            dtype=dtype,
         ))
         fifo_size += capacity
     return CLayout(
@@ -151,6 +154,9 @@ def _constants(layout: CLayout) -> dict[str, int]:
             if key in constants:
                 raise ValueError(f"Duplicate generated C constant {key!r}")
             constants[key] = value
+            if prefix in ("IN", "OUT"):
+                type_key = f"TYPE_{key}"
+                constants[type_key] = _type_id(layout.slot_types[value])
     for index, path in enumerate(layout.config):
         label = re.sub(r"[^A-Za-z0-9_]", "_", path).upper()
         key = f"CONFIG_{label}"
@@ -165,12 +171,26 @@ def _c_float(value: float) -> str:
     return rounded.hex() + "f"
 
 
-def _c_value(sample: SignalValue) -> str:
-    if isinstance(sample, dict):
-        valid = "true" if sample["valid"] else "false"
-        return ("{.type = CS_VALUE_TEMPERATURE, .as.temperature = "
-                f"{{.temperature = {_c_float(sample['temperature'])}, .valid = {valid}}}}}")
-    return f"{{.type = CS_VALUE_F32, .as.f32 = {_c_float(sample)}}}"
+def _c_type(dtype: PortType) -> str:
+    kind = _type_id(dtype)
+    return f"UINT32_C(0x{kind:08x})" if isinstance(dtype, StructType) else f"CS_VALUE_{dtype.upper()}"
+
+
+def _c_value(sample: SignalValue, dtype: PortType) -> str:
+    kind = _c_type(dtype)
+    if isinstance(dtype, StructType):
+        payload = ", ".join(f"0x{byte:02x}" for byte in encode_sample(dtype, sample))
+        return f"{{.type = {kind}, .as.fields = {{{payload}}}}}"
+    if dtype == "f32":
+        value = _c_float(sample)
+    elif dtype == "f64":
+        value = sample.hex()
+    elif dtype == "bool":
+        return f"{{.type = {kind}, .as.boolean = {'true' if sample else 'false'}}}"
+    else:
+        value = str(sample) + ("u" if dtype == "u32" else "")
+    return f"{{.type = {kind}, .as.{dtype} = {value}}}"
+
 
 def _comment(text: str) -> str:
     return " ".join(text.split()).replace("*/", "* /")
@@ -186,14 +206,19 @@ def _runtime_directory() -> Path:
     if (source / "cs_runtime.h").is_file():
         return source
     try:
-        entries = distribution("control-model").files or ()
+        installed = distribution("control-model")
     except PackageNotFoundError:
-        entries = ()
-    for entry in entries:
-        if entry.parts[-4:] == ("share", "control-model", "c_runtime", "cs_runtime.h"):
-            header = Path(entry.locate())
-            if header.is_file():
-                return header.parent
+        installed = None
+    if installed is not None:
+        relative = ("share", "control-model", "c_runtime", "cs_runtime.h")
+        target = Path(installed.locate_file(Path(*relative)))
+        if target.is_file():
+            return target.parent
+        for entry in installed.files or ():
+            if entry.parts[-4:] == relative:
+                header = Path(installed.locate_file(entry))
+                if header.is_file():
+                    return header.parent
     raise FileNotFoundError("C runtime files are missing from control-model")
 
 
@@ -209,7 +234,7 @@ def export_c(plan: ExecutionTable, directory: str | Path, symbol: str = "cs_mode
     env = Environment(loader=PackageLoader("control_model.compiler", "templates"),
                       undefined=StrictUndefined, autoescape=False,
                       trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
-    env.filters.update(c_float=_c_float, c_value=_c_value, c_comment=_comment, c_string=_c_string)
+    env.filters.update(c_float=_c_float, c_value=_c_value, c_type=_c_type, c_comment=_comment, c_string=_c_string)
     header = env.get_template("pipeline.h.j2").render(context)
     source = env.get_template("pipeline.c.j2").render(context)
 

@@ -9,7 +9,7 @@
 #include "cs_cdc.h"
 #include "cs_nodes.h"
 
-#define CS_C_ARTIFACT_VERSION 12u
+#define CS_C_ARTIFACT_VERSION 13u
 
 typedef struct {
     uint32_t index;

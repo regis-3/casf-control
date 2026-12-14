@@ -74,7 +74,14 @@ Python підтримує порти `f32`, `f64`, `i32`, `u32` і `bool`. На 
 Це фрагмент схеми. `ZOH` тримає весь зразок в одному каналі. У знімку сигнал теж зберігається цілим, а `read_signal()` читає окреме поле за повним шляхом. Якщо `cdc.init` пропущено, скалярні поля починаються з нуля або `false` відповідно до типу.
 
 ```python
-from control_model import TemperatureRelay, load_pipeline
+from control_model import Relay, StructType, load_pipeline
+
+sample_type = StructType("TemperatureSample", {"temperature": "f32", "valid": "bool"})
+
+
+class TemperatureRelay(Relay):
+    input_types = output_types = {"sample": sample_type}
+
 
 types = {"Relay": TemperatureRelay}
 schema = "config/examples/temperature_sample/sampling.json"
@@ -89,11 +96,13 @@ assert session.read_signal("TemperatureSampling.sensor.sample.valid") is True
 
 ## Статичний C
 
-`session.export_c(output, symbol)` створює заголовок, джерело моделі й копію переносного рантайму. Для збирання потрібні `cs_execution.c`, `cs_operators.c` і `cs_cdc.c`. Обидва формати C підтримують `f32` і `TemperatureSample`. Статичний заголовок містить ідентифікатори доменів, слоти портів, індекси параметрів і функції `*_init()`, `*_step_io()`, `*_apply_config()` та `*_last_fault()`. [Хостова програма](../examples/pid_gain_host.c) · [Команда збирання](user-guide.ua.md#5-згенеруйте-й-запустіть-c).
+`session.export_c(output, symbol)` створює заголовок, джерело моделі й копію переносного рантайму. Збирайте модель разом із `cs_execution.c`, `cs_cdc.c`, `cs_operators.c` та `cs_value.c` або підключайте встановлену `libcontrol_model.a`. Згенерований заголовок містить ідентифікатори доменів, слоти портів, константи `*_TYPE_IN_*` та `*_TYPE_OUT_*`, індекси параметрів і функції сесії. [Хостова програма](../examples/pid_gain_host.c) · [Збирання з вихідних файлів](user-guide.ua.md#5-згенеруйте-й-запустіть-c) · [Встановлення рантайму](../README.ua.md#запустіть-модель).
+
+Обидва формати C підтримують `f32`, `f64`, `i32`, `u32`, `bool` і плоскі структури до 10 скалярних полів і 24 упакованих байтів. Тип порту в C фіксує тип і позицію кожного поля. Імена полів і перевірка іменованих типів належать моделі Python. Арифметичні оператори й PID працюють із `f32`. `Relay` копіює зразок оголошеного типу без перетворення. Кожен слот і запис FIFO зберігає один `CsValue` за значенням.
 
 ## Завантаження в C
 
-`export_node_schema(model, "build/model.csn")` створює типізовану таблицю `.csn` v5. Для завантаження прошивка підключає `cs_node_schema.h`, виділяє `CsSchemaStorage` і передає масив `CsNodeTarget` до `cs_schema_session_load()`. Згенерований C і завантажена таблиця працюють через той самий `CsExecutionSession`.
+`export_node_schema(model, "build/model.csn")` створює типізовану таблицю `.csn` v6. Для завантаження прошивка підключає `cs_node_schema.h`, виділяє `CsSchemaStorage` і передає масив `CsNodeTarget` до `cs_schema_session_load()`. Згенерований C і завантажена таблиця працюють через той самий `CsExecutionSession`.
 
 У [демо завантаження з файла](../examples/pid_gain_csn_host.c) є два цільові вузли в порядку PID → Gain, три слоти й один домен. З кореня репозиторію зберіть демо й передайте шлях до згенерованого файла.
 
@@ -101,7 +110,7 @@ assert session.read_signal("TemperatureSampling.sensor.sample.valid") is True
 python3 examples/export_c.py
 cc -std=c11 -ffp-contract=off -I c_runtime examples/pid_gain_csn_host.c \
   c_runtime/cs_execution.c c_runtime/cs_cdc.c c_runtime/cs_operators.c \
-  c_runtime/cs_node_schema.c -lm -o build/pid_gain/pid_gain_csn
+  c_runtime/cs_node_schema.c c_runtime/cs_value.c -lm -o build/pid_gain/pid_gain_csn
 ./build/pid_gain/pid_gain_csn build/pid_gain/control.csn
 ```
 
@@ -109,18 +118,18 @@ cc -std=c11 -ffp-contract=off -I c_runtime examples/pid_gain_csn_host.c \
 
 | У прошивці | Скалярний PID → Gain | Структурований TemperatureSample |
 | --- | --- | --- |
-| Тип слота | `CS_VALUE_F32` | `CS_VALUE_TEMPERATURE` |
-| Значення входу | `cs_f32(error)` | `cs_temperature(sample)` |
-| Дескриптор виконання | `CsPidType`, `CsGainType` | `CsTemperatureRelayType` |
-| Дескриптор завантаження | `CsPidSchema`, `CsGainSchema` | `CsTemperatureRelaySchema` |
+| Тип слота | `CS_VALUE_F32` | `SAMPLING_TYPE_IN_RAW` |
+| Значення входу | `cs_f32(error)` | `cs_value_decode(…)` |
+| Дескриптор виконання | `CsPidType`, `CsGainType` | `CsRelayType` |
+| Дескриптор завантаження | `CsPidSchema`, `CsGainSchema` | `CsRelaySchema` |
 | Перевірка | [Завантаження моделі й заміна параметрів](../tests/test_c_node_table.py) | [Структуровані порти, ZOH і SPI-зразки](../tests/test_c_temperature_graph.py) |
 
 Номери портів і доменів можна отримати за допомогою `cs_schema_session_port()` і `cs_schema_session_domain()`. Для звичайних входів передавайте `CsPortValue` у `cs_execution_session_step()`. Для моделі з FIFO на зовнішньому вході подавайте окремі зразки через `cs_execution_session_set_input()` між тактами. Буфер схеми та пам’ять сесії мають існувати до завершення запуску. Для заміни чинної схеми використовуйте окрему пам’ять і окремі екземпляри вузлів. Щоб повернути початковий стан завантажених вузлів, завантажте їхню схему повторно.
 
-Для `TemperatureSample` SPI-зразок складається з чотирьох байтів `f32` little-endian і одного байта `valid` зі значенням `0` або `1`. `encode_temperature_sample()` записує кадр у Python, а `cs_temperature_sample_decode()` перевіряє довжину, скінченність температури й ознаку валідності в C. У слотах і CDC обидва поля переходять разом.
+Для цього формату передачі використовуйте `encode_sample(dtype, sample)` у Python і `cs_value_decode(port_type, bytes, length, &sample)` у C. Приклад температури пакує чотири байти `f32` у little-endian і один байт `bool`. Декодер перевіряє точну довжину, скінченність дійсних значень і байт `bool` зі значенням `0` або `1`. Щоб прочитати поле структури за індексом, викликайте `cs_value_field(&sample, index, &field)`.
 
-### Структура .csn v5
+### Структура .csn v6
 
-Заголовок `CSN\x05` продовжують імена моделі й одиниці розгортання та шість лічильників `u16`: домени, входи, виходи, вузли, слоти, канали. Далі йдуть блоки доменів, граничних каналів, виходів, імен і типів слотів та внутрішніх каналів. Наприкінці записані вузли в порядку виконання за доменами. Імена закінчуються NUL, а довжини блоків і числові поля записані little-endian.
+Заголовок `CSN\x06` продовжують імена моделі й одиниці розгортання та шість лічильників `u16`: домени, входи, виходи, вузли, слоти, канали. Далі йдуть блоки доменів, граничних каналів, виходів, імен і типів слотів та внутрішніх каналів. Наприкінці записані вузли в порядку виконання за доменами. Імена закінчуються NUL, а довжини блоків і числові поля записані little-endian.
 
-Слот має код типу `1` для `f32` або `2` для `TemperatureSample`. Запис CDC містить `link_id`, режим, слоти, домени, місткість і типізований початковий зразок. Для запису через зовнішній вхід поле домену `from` має значення `65535`. Валідація зв’язує ці записи зі статичною пам’яттю й перевіряє, що кінці зв’язку мають однаковий тип. [Кодер](../src/control_model/compiler/node_schema.py) · [Декодер](../c_runtime/cs_node_schema.c).
+Код типу слота має формат `u32`. Коди скалярів мають значення `1` для `f32`, `2` для `f64`, `3` для `i32`, `4` для `u32` і `5` для `bool`. Код структури встановлює біт 31 і містить коди полів трьохбітними групами від молодшого біта. Запис CDC містить `link_id`, режим, слоти, домени, місткість і початковий зразок у вигляді коду типу та байтів значення. Для зовнішнього входу код домену джерела має значення `65535`. [Кодер](../src/control_model/compiler/node_schema.py) · [Декодер](../c_runtime/cs_node_schema.c).

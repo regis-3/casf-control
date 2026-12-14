@@ -18,7 +18,7 @@ static bool within(uint32_t offset, uint32_t count, uint32_t total) {
 }
 
 static CsValue zero_value(CsValueType type) {
-    return (CsValue){.type = type};
+    return (CsValue){.type = type, .as.fields = {0}};
 }
 
 static void zero_outputs(CsExecutionSession *pipeline) {
@@ -163,7 +163,7 @@ bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
             !slot_in_list(channel->src_slot, p->input_slots, p->input_count)) return false;
     }
     for (uint32_t i = 0; i < p->pool_size; ++i) {
-        if (p->slot_types[i] != CS_VALUE_F32 && p->slot_types[i] != CS_VALUE_TEMPERATURE) return false;
+        if (!cs_value_wire_size(p->slot_types[i])) return false;
     }
     for (uint32_t i = 0; i < p->row_count; ++i) {
         const CsInstruction *r = &p->rows[i];
@@ -171,9 +171,10 @@ bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
         const CsNodeType *type = r->node->type;
         if (!type->step || r->input_count < 1 || r->input_count > 2 ||
             r->input_count != type->input_count) return false;
-        if (p->slot_types[r->output] != type->sample_type) return false;
+        const CsValueType output_type = p->slot_types[r->output];
+        if (type->sample_type != CS_VALUE_EMPTY && output_type != type->sample_type) return false;
         for (uint32_t j = 0; j < r->input_count; ++j) {
-            if (r->inputs[j] >= p->pool_size || p->slot_types[r->inputs[j]] != type->sample_type) return false;
+            if (r->inputs[j] >= p->pool_size || p->slot_types[r->inputs[j]] != output_type) return false;
         }
     }
     for (uint32_t i = 0; i < p->domain_count; ++i) {
@@ -232,11 +233,11 @@ static bool evaluate(CsExecutionSession *session, const CsInstruction *instructi
     for (uint32_t i = 0; i < instruction->input_count; ++i) {
         const uint32_t slot = instruction->inputs[i];
         inputs[i] = pool[slot];
-        if (!cs_value_valid(inputs[i], type->sample_type))
+        if (!cs_value_valid(inputs[i], session->plan->slot_types[slot]))
             return fail(session, CS_TICK_INVALID_INPUT, instruction->path, slot);
     }
     const CsValue value = type->step(node, inputs, dt);
-    if (!cs_value_valid(value, type->sample_type))
+    if (!cs_value_valid(value, session->plan->slot_types[instruction->output]))
         return fail(session, CS_TICK_INVALID_OUTPUT, instruction->path, instruction->output);
     pool[instruction->output] = value;
     return true;
@@ -253,7 +254,7 @@ static bool execute_row(CsExecutionSession *session, CsCdcRuntime *pending, CsTi
         case CS_TICK_ROW_DELAY_READ: {
             const CsInstruction *node = &session->plan->rows[row.index];
             const CsValue sample = node->node->type->previous_output(node->node);
-            if (!cs_value_valid(sample, node->node->type->sample_type))
+            if (!cs_value_valid(sample, session->plan->slot_types[node->output]))
                 return fail(session, CS_TICK_INVALID_OUTPUT, node->path, node->output);
             pending->pool[node->output] = sample;
             return true;

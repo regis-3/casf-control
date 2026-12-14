@@ -48,9 +48,6 @@ def is_name(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value) and value.strip() == value and "." not in value
 
 
-TEMPERATURE_SAMPLE = StructType("TemperatureSample", {"temperature": "f32", "valid": "bool"})
-
-
 def _validate_initial_scalar(value: object, label: str) -> None:
     if type(value) not in (bool, int, float) or (isinstance(value, float) and not isfinite(value)):
         raise ValueError(f"{label} must be a finite number or boolean")

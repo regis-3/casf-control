@@ -111,35 +111,11 @@ static bool read_domain(CsArray *reader, SchemaDomain *domain) {
 }
 
 
-static bool read_temperature(CsArray *reader, CsTemperatureSample *sample) {
-    float temperature;
-    if (!cs_wire_f32(reader, &temperature) || !isfinite(temperature)) return false;
-    const uint8_t *valid = cs_wire_take(reader, 1);
-    if (!valid || *valid > 1) return false;
-    *sample = (CsTemperatureSample){temperature, *valid != 0};
-    return true;
-}
-
-bool cs_temperature_sample_decode(const uint8_t *data, size_t length, CsTemperatureSample *sample) {
-    if (!data || !sample || length != CS_TEMPERATURE_SAMPLE_WIRE_SIZE) return false;
-    CsArray reader = {.items = data, .count = length};
-    return read_temperature(&reader, sample);
-}
-
 static bool read_value(CsArray *reader, CsValue *sample) {
-    const uint8_t *type = cs_wire_take(reader, 1);
-    if (!type) return false;
-    if (*type == CS_VALUE_F32) {
-        float value;
-        if (!cs_wire_f32(reader, &value) || !isfinite(value)) return false;
-        *sample = cs_f32(value);
-        return true;
-    }
-    if (*type != CS_VALUE_TEMPERATURE) return false;
-    CsTemperatureSample value;
-    if (!read_temperature(reader, &value)) return false;
-    *sample = cs_temperature(value);
-    return true;
+    CsValueType type;
+    if (!cs_wire_u32(reader, &type)) return false;
+    const size_t size = cs_value_wire_size(type);
+    return size && cs_value_decode(type, cs_wire_take(reader, size), size, sample);
 }
 
 bool cs_schema_read_boundary(CsArray *reader, CsBoundary *boundary) {
@@ -185,10 +161,8 @@ static bool read_domains(CsArray data, CsDomainDesc *domains, const Counts *coun
 static bool read_ports(CsArray names, CsArray outputs, const CsSchemaStorage *storage, const Counts *counts) {
     for (uint16_t i = 0; i < counts->slots; ++i) {
         storage->signal_names[i] = cs_wire_name(&names);
-        const uint8_t *type = cs_wire_take(&names, 1);
-        if (!storage->signal_names[i] || !type ||
-            (*type != CS_VALUE_F32 && *type != CS_VALUE_TEMPERATURE)) return false;
-        storage->slot_types[i] = (CsValueType)*type;
+        if (!storage->signal_names[i] || !cs_wire_u32(&names, &storage->slot_types[i]) ||
+            !cs_value_wire_size(storage->slot_types[i])) return false;
     }
     for (uint16_t i = 0; i < counts->inputs; ++i) {
         if (strncmp(storage->signal_names[i], "in.", 3) != 0 || !storage->signal_names[i][3])
@@ -253,15 +227,20 @@ static bool read_instructions(CsArray data, const CsNodeTarget *targets, const C
         CsInstruction instruction = {.node = target->node, .path = path, .input_count = *size};
         for (uint8_t j = 0; j < *size; ++j) {
             uint16_t slot;
-            if (!cs_wire_u16(&data, &slot) || slot >= counts->slots ||
-                storage->slot_types[slot] != type->sample_type) return false;
+            if (!cs_wire_u16(&data, &slot) || slot >= counts->slots) return false;
             instruction.inputs[j] = slot;
         }
         uint16_t output;
         CsNodeConfig config;
         if (!cs_wire_u16(&data, &output) || output >= counts->slots || output < counts->inputs ||
-            storage->slot_types[output] != type->sample_type || !cs_wire_block(&data, &config.params) || !cs_wire_block(&data, &config.initial_state) ||
-            !schema->init(apply ? target->node : NULL, &config)) return false;
+            !cs_wire_block(&data, &config.params) || !cs_wire_block(&data, &config.initial_state))
+            return false;
+        const CsValueType output_type = storage->slot_types[output];
+        if (type->sample_type != CS_VALUE_EMPTY && type->sample_type != output_type) return false;
+        for (uint8_t j = 0; j < *size; ++j) {
+            if (storage->slot_types[instruction.inputs[j]] != output_type) return false;
+        }
+        if (!schema->init(apply ? target->node : NULL, &config)) return false;
         if (apply) {
             target->node->type = type;
         } else {
@@ -340,7 +319,7 @@ static bool valid_storage(const CsSchemaStorage *s, const Counts *c) {
 bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_t length,
                             const CsNodeTarget *targets, size_t target_count,
                             const CsSchemaStorage *storage) {
-    static const uint8_t header[] = {'C', 'S', 'N', 5};
+    static const uint8_t header[] = {'C', 'S', 'N', 6};
     if (!session || !data || length < sizeof header ||
         memcmp(data, header, sizeof header) != 0 || !storage || (target_count && !targets)) return false;
 
@@ -454,6 +433,6 @@ const CsNodeSchema CsIntegratorSchema = {
 const CsNodeSchema CsUnitDelaySchema = {
     .name = "UnitDelay", .size = sizeof(CsUnitDelay), .type = &CsUnitDelayType, .init = unit_delay_init,
 };
-const CsNodeSchema CsTemperatureRelaySchema = {
-    .name = "Relay", .size = sizeof(CsNode), .type = &CsTemperatureRelayType, .init = stateless_init,
+const CsNodeSchema CsRelaySchema = {
+    .name = "Relay", .size = sizeof(CsNode), .type = &CsRelayType, .init = stateless_init,
 };

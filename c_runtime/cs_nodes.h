@@ -15,7 +15,7 @@
 typedef struct CsNode CsNode;
 
 typedef struct {
-    CsValueType sample_type;
+    CsValueType sample_type; /* EMPTY permits any shared input/output type. */
     uint32_t input_count;
     CsValue (*step)(CsNode *node, const CsValue *inputs, float dt);
     void (*commit)(CsNode *node);

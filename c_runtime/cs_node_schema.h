@@ -8,7 +8,6 @@
 
 #include "cs_execution.h"
 
-#define CS_TEMPERATURE_SAMPLE_WIRE_SIZE 5u
 
 typedef struct {
     const void *items;
@@ -79,7 +78,6 @@ typedef struct {
 } CsBoundary;
 
 bool cs_schema_read_boundary(CsArray *reader, CsBoundary *boundary);
-bool cs_temperature_sample_decode(const uint8_t *data, size_t length, CsTemperatureSample *sample);
 
 /* Load .csn between ticks. Supply one static leaf target per node, in
  * domain and execution order. Payload and storage must outlive the session.
@@ -100,6 +98,6 @@ extern const CsNodeSchema CsClampSchema;
 extern const CsNodeSchema CsAdderSchema;
 extern const CsNodeSchema CsIntegratorSchema;
 extern const CsNodeSchema CsUnitDelaySchema;
-extern const CsNodeSchema CsTemperatureRelaySchema;
+extern const CsNodeSchema CsRelaySchema;
 
 #endif

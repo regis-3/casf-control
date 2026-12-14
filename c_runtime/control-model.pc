@@ -1,0 +1,10 @@
+prefix=${pcfiledir}/../..
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: control-model
+Description: Portable execution runtime for typed control models
+Version: 0.1.0
+Libs: -L${libdir} -lcontrol_model
+Libs.private: -lm
+Cflags: -I${includedir}

@@ -4,9 +4,15 @@ Build typed control models, step them in Python, and export execution tables for
 
 [Українська](README.ua.md) · [User guide](docs/user-guide.md) · [Developer guide](docs/developer-guide.md) · [Documentation index](docs/README.md)
 
-## Run a model
+## Install
 
-From the repository root, install the package with `python3 -m pip install -e .`.
+Install the Python package from the repository root. Use `-e .` for an editable development install.
+
+```bash
+python3 -m pip install .
+```
+
+## Run a model
 
 ```python
 from control_model import Gain
@@ -27,6 +33,26 @@ assert session.step({"error": 1.0}, dt=0.5) == {"command": 2.5}
 session.export_c("build/pid_gain", "control")
 ```
 
+```mermaid
+flowchart LR
+    input(["in.error = 1.0"]) --> pid["PID · dt = 0.5 s"]
+    pid -->|"1.25"| gain["Gain · k = 2"]
+    gain --> output(["out.command = 2.5"])
+```
+
+Build and install the C headers and static archive under a local prefix. The command below links the same PID example to the installed runtime.
+
+```bash
+python3 examples/export_c.py
+make install PREFIX="$PWD/build/install"
+cc -std=c11 -I build/pid_gain -I build/install/include \
+  examples/pid_gain_host.c build/pid_gain/control_pipeline.c \
+  -L build/install/lib -lcontrol_model -lm -o build/pid_gain/host
+build/pid_gain/host
+```
+
+For exact build commands and the optional binary loader, see [C integration](docs/model-serialization.md#static-c).
+
 ## Examples in order
 
 | Run from the repository root | What it shows |
@@ -34,8 +60,10 @@ session.export_c("build/pid_gain", "control")
 | `python3 examples/gain.py` | Start and step one operator |
 | `python3 examples/pid_gain.py` | Load JSON, make a checkpoint, and replay a tick |
 | `python3 examples/fifo_domains.py` | Share one FIFO sample across consumers and run a domain slice |
+| `python3 examples/temperature_sample.py` | Send an application-defined structured sample through ZOH |
 | `python3 examples/thermal_sil.py` | Load a commented YAML model, tune its PID between ticks, and rewind |
 | `python3 examples/export_c.py` | Generate a static table and `.csn`, then build either [C demo](docs/model-serialization.md#static-c) |
+| [STM32 thermal adapter](examples/stm32_thermal/README.md) | Queue input pairs and step a generated controller with a PWM mock |
 
 The library resolves links in a `Pipeline`, orders each domain's dependencies, and binds the result to instruction rows and signal slots. The host tests compare Python, generated C, and C loaded from a binary schema. [Follow one command through the table](docs/developer-guide.md#follow-a-command-through-fifo).
 

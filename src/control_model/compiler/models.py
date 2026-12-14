@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..models.ports import SignalValue
+from ..models.ports import PortType, SignalValue
 
 
 @dataclass(frozen=True)
@@ -18,7 +18,7 @@ class CNodeType:
     struct: str
     descriptor: str
     param_prefix: str = ""
-    sample_type: str = "CS_VALUE_F32"
+    sample_type: PortType | None = "f32"
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,7 @@ class ChannelRow:
     fifo_offset: int
     fifo_capacity: int
     init: SignalValue
+    dtype: PortType
 
 
 @dataclass(frozen=True)
@@ -84,4 +85,4 @@ class CLayout:
     channels: list[ChannelRow]
     fifo_size: int
     signal_names: tuple[str, ...]
-    slot_types: tuple[str, ...]
+    slot_types: tuple[PortType, ...]

@@ -113,7 +113,8 @@ python3 examples/export_c.py
 cc -std=c11 -ffp-contract=off -I build/pid_gain \
   examples/pid_gain_host.c build/pid_gain/control_pipeline.c \
   build/pid_gain/c_runtime/cs_execution.c build/pid_gain/c_runtime/cs_cdc.c \
-  build/pid_gain/c_runtime/cs_operators.c -lm -o build/pid_gain/example
+  build/pid_gain/c_runtime/cs_operators.c build/pid_gain/c_runtime/cs_value.c \
+  -lm -o build/pid_gain/example
 ./build/pid_gain/example
 ```
 

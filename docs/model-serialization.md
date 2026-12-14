@@ -38,7 +38,14 @@ Source and destination lists must have the same length. The decoder connects cor
 The [temperature example](../config/examples/temperature_sample/sampling.json) defines `TemperatureSample` with `temperature: f32` and `valid: bool`. An application node declares this port using `StructType("TemperatureSample", {"temperature": "f32", "valid": "bool"})` in `input_types` or `output_types`. The two fields move together through a slot or channel. When `cdc.init` is omitted, scalar fields start at their corresponding zero or `false`.
 
 ```python
-from control_model import TemperatureRelay, load_pipeline
+from control_model import Relay, StructType, load_pipeline
+
+sample_type = StructType("TemperatureSample", {"temperature": "f32", "valid": "bool"})
+
+
+class TemperatureRelay(Relay):
+    input_types = output_types = {"sample": sample_type}
+
 
 types = {"Relay": TemperatureRelay}
 schema = "config/examples/temperature_sample/sampling.json"
@@ -51,7 +58,9 @@ assert session.read_signal("TemperatureSampling.sensor.sample.valid") is True
 
 ## Static C
 
-A Python session's `export_c(output, symbol)` writes a header, source file, and a copy of the portable runtime. Compile the model source with `cs_execution.c`, `cs_operators.c`, and `cs_cdc.c`. Both C formats support `f32` and `TemperatureSample`. The static header exposes domain and port IDs, config indices, and `*_init()`, `*_step_io()`, `*_apply_config()`, and `*_last_fault()`. The [host demo](../examples/pid_gain_host.c) builds and executes this form. See the [build command](user-guide.md#5-generate-and-run-c).
+A Python session's `export_c(output, symbol)` writes a header, source file, and a copy of the portable runtime. Compile the model with `cs_execution.c`, `cs_cdc.c`, `cs_operators.c`, and `cs_value.c`, or link the installed `libcontrol_model.a`. The generated header exposes domain IDs, port slots, `*_TYPE_IN_*` and `*_TYPE_OUT_*` constants, config indices, and the session entry points. [Host demo](../examples/pid_gain_host.c) · [Build from source](user-guide.md#5-generate-and-run-c) · [Install the runtime](../README.md#run-a-model).
+
+Both C formats carry `f32`, `f64`, `i32`, `u32`, `bool`, and flat structures with up to 10 scalar fields and 24 packed bytes. The C port type records each field's scalar type and position. Field names and named type checks belong to the Python model. Arithmetic and PID use `f32`; `Relay` copies a sample of its declared type without conversion. Each C slot and FIFO entry holds one `CsValue` by value.
 
 ## Load a table in C
 
@@ -63,7 +72,7 @@ The [file-loading demo](../examples/pid_gain_csn_host.c) uses two static targets
 python3 examples/export_c.py
 cc -std=c11 -ffp-contract=off -I c_runtime examples/pid_gain_csn_host.c \
   c_runtime/cs_execution.c c_runtime/cs_cdc.c c_runtime/cs_operators.c \
-  c_runtime/cs_node_schema.c -lm -o build/pid_gain/pid_gain_csn
+  c_runtime/cs_node_schema.c c_runtime/cs_value.c -lm -o build/pid_gain/pid_gain_csn
 ./build/pid_gain/pid_gain_csn build/pid_gain/control.csn
 ```
 
@@ -71,16 +80,16 @@ Both C demos print `command=2.5`. Use `cs_schema_session_domain()` and `cs_schem
 
 | Contract | PID → Gain | TemperatureSample |
 | --- | --- | --- |
-| Slot type | `CS_VALUE_F32` | `CS_VALUE_TEMPERATURE` |
-| Value constructor | `cs_f32(error)` | `cs_temperature(sample)` |
-| Runtime descriptor | `CsPidType`, `CsGainType` | `CsTemperatureRelayType` |
-| Loader descriptor | `CsPidSchema`, `CsGainSchema` | `CsTemperatureRelaySchema` |
+| Slot type | `CS_VALUE_F32` | `SAMPLING_TYPE_IN_RAW` |
+| Value constructor | `cs_f32(error)` | `cs_value_decode(…)` |
+| Runtime descriptor | `CsPidType`, `CsGainType` | `CsRelayType` |
+| Loader descriptor | `CsPidSchema`, `CsGainSchema` | `CsRelaySchema` |
 | Host test | [PID/Gain reloading](../tests/test_c_node_table.py) | [Structured slots and ZOH](../tests/test_c_temperature_graph.py) |
 
-The temperature payload on the wire has four little-endian `f32` bytes and one byte for `valid` with value `0` or `1`. `encode_temperature_sample()` produces it in Python. `cs_temperature_sample_decode()` checks its length, temperature finiteness, and validity flag in C.
+Use Python's `encode_sample(dtype, sample)` and C's `cs_value_decode(port_type, bytes, length, &sample)` when the wire contract uses this packed little-endian encoding. For the temperature example the payload contains four bytes for `f32` followed by one byte for `bool`. The decoder checks the exact size, finite floats, and bool bytes of `0` or `1`. Use `cs_value_field(&sample, index, &field)` to read a structured field by index.
 
-### Binary layout of .csn v5
+### Binary layout of .csn v6
 
-The `CSN\x05` signature is followed by model and deployment unit names and six `u16` counts for domains, inputs, outputs, instructions, slots, and channels. Blocks describe domains, boundary channels, output names and slots, signal names and slot types, internal CDC, and node records. Node records appear in domain and execution order. Names are NUL-terminated and numeric fields are little-endian.
+The `CSN\x06` signature is followed by model and deployment unit names and six `u16` counts for domains, inputs, outputs, instructions, slots, and channels. Blocks describe domains, boundary channels, output names and slots, signal names and slot types, internal CDC, and node records. Node records appear in domain and execution order. Names are NUL-terminated and numeric fields are little-endian.
 
-Slot type `1` means `f32` and `2` means `TemperatureSample`. A CDC record includes its link ID, mode, slots, domains, capacity, and typed initial value. External inputs encode source domain `65535`. For details, see the [encoder](../src/control_model/compiler/node_schema.py) and [loader](../c_runtime/cs_node_schema.c).
+Slot types are `u32`. The scalar codes are `1` for `f32`, `2` for `f64`, `3` for `i32`, `4` for `u32`, and `5` for `bool`. A structured code sets bit 31 and stores the scalar codes in three-bit groups starting at the least significant bit. A CDC record includes its link ID, mode, slots, domains, capacity, and initial value encoded as a type code followed by its payload. External inputs encode source domain `65535`. [Encoder](../src/control_model/compiler/node_schema.py) · [Loader](../c_runtime/cs_node_schema.c).
