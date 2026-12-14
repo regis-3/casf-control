@@ -29,10 +29,6 @@ typedef struct {
     CsPidState pending; /* Published only after the whole tick succeeds. */
 } CsPid;
 
-/* A zero dt holds state. On invalid input or arithmetic, returns NaN and holds state.
- * The caller supplies initialized parameters and state. */
-float cs_pid_step(float error, float dt, const CsPidParams *params, CsPidState *state);
-
 typedef struct {
     CsNode node;
     float k;
@@ -55,6 +51,10 @@ typedef struct {
     struct { float prev; } state;
     float pending;
 } CsUnitDelay;
+
+/* A zero dt holds state. On invalid input or arithmetic, returns NaN and holds state.
+ * The caller supplies initialized parameters and state. */
+float cs_pid_step(float error, float dt, const CsPidParams *params, CsPidState *state);
 
 float cs_gain_step(const CsGain *gain, float input);
 

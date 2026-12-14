@@ -309,6 +309,42 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
         self.assertEqual(checkpoints[200]["heater"], -1.0)
         self.assertAlmostEqual(checkpoints[300]["temperature"], 21.048131969, delta=1e-5)
 
+    def test_fifo_overflow_and_pulse_consumption_agree_in_python_and_c(self):
+        model = Pipeline("crossing", ("x",), ("fifo", "pulse"))
+        model.domains = {"fast": {}, "slow": {}}
+        model.add(producer := Gain("producer"), inputs={"in": "in.x"})
+        producer.domain = "fast"
+        for mode in ("fifo", "pulse"):
+            model.add(consumer := Gain(mode))
+            consumer.domain = "slow"
+            model.connect("producer.out", f"{mode}.in", cdc={"type": mode, "init": -5.0, "capacity": 2})
+            model.expose(mode, f"{mode}.out")
+
+        session = model.start()
+        c_model, constants = self._compile_c(session)
+        fast, slow = constants["DOMAIN_FAST"], constants["DOMAIN_SLOW"]
+
+        def write(sample):
+            session.step({"x": sample}, domain="fast")
+            port = PortValue(constants["IN_X"], sample)
+            self.assertTrue(c_model.cs_test_step_io(fast, 0.0, False, ctypes.byref(port), 1, None, 0))
+
+        def read(fifo, pulse):
+            outputs = (PortValue * 2)(PortValue(constants["OUT_FIFO"], 0.0), PortValue(constants["OUT_PULSE"], 0.0))
+            self.assertTrue(c_model.cs_test_step_io(slow, 0.0, False, None, 0, outputs, len(outputs)))
+            self.assertEqual(session.step(domain="slow"), {"fifo": fifo, "pulse": pulse})
+            self.assertEqual((outputs[0].value, outputs[1].value), (fifo, pulse))
+
+        read(-5.0, -5.0)
+        for sample in (1.0, 2.0, 3.0):
+            write(sample)
+        read(2.0, 3.0)
+        read(3.0, -5.0)
+        read(3.0, -5.0)
+        write(4.0)
+        read(4.0, 4.0)
+        read(4.0, -5.0)
+
     def test_failed_tick_preserves_fifo_input_and_named_signals(self):
         model = Pipeline("filter", inputs=("sample", "bias"), outputs=("raw", "filtered"))
         model.domains = {"producer": {"dt": 0.0}, "consumer": {"dt": 0.5, "min_dt": 0.25}}

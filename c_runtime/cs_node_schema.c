@@ -86,31 +86,6 @@ static bool unit_delay_init(CsNode *node, const CsNodeConfig *config) {
     return true;
 }
 
-const CsNodeSchema CsPidSchema = {
-    .name = "PID", .size = sizeof(CsPid), .type = &CsPidType, .init = pid_init,
-};
-const CsNodeSchema CsGainSchema = {
-    .name = "Gain", .size = sizeof(CsGain), .type = &CsGainType, .init = gain_init,
-};
-const CsNodeSchema CsSubtractorSchema = {
-    .name = "Subtractor", .size = sizeof(CsNode), .type = &CsSubtractorType, .init = stateless_init,
-};
-const CsNodeSchema CsClampSchema = {
-    .name = "Clamp", .size = sizeof(CsClamp), .type = &CsClampType, .init = clamp_init,
-};
-const CsNodeSchema CsAdderSchema = {
-    .name = "Adder", .size = sizeof(CsNode), .type = &CsAdderType, .init = stateless_init,
-};
-const CsNodeSchema CsIntegratorSchema = {
-    .name = "Integrator", .size = sizeof(CsIntegrator), .type = &CsIntegratorType, .init = integrator_init,
-};
-const CsNodeSchema CsUnitDelaySchema = {
-    .name = "UnitDelay", .size = sizeof(CsUnitDelay), .type = &CsUnitDelayType, .init = unit_delay_init,
-};
-const CsNodeSchema CsTemperatureRelaySchema = {
-    .name = "Relay", .size = sizeof(CsNode), .type = &CsTemperatureRelayType, .init = stateless_init,
-};
-
 enum { CS_GRAPH_DEFAULT_DT = 1, CS_GRAPH_MIN_DT = 2, CS_GRAPH_MAX_DT = 4, CS_GRAPH_LOCAL = 8 };
 
 typedef struct {
@@ -457,3 +432,28 @@ bool cs_schema_session_domain(const CsSchemaSession *session, const char *name, 
     }
     return false;
 }
+
+const CsNodeSchema CsPidSchema = {
+    .name = "PID", .size = sizeof(CsPid), .type = &CsPidType, .init = pid_init,
+};
+const CsNodeSchema CsGainSchema = {
+    .name = "Gain", .size = sizeof(CsGain), .type = &CsGainType, .init = gain_init,
+};
+const CsNodeSchema CsSubtractorSchema = {
+    .name = "Subtractor", .size = sizeof(CsNode), .type = &CsSubtractorType, .init = stateless_init,
+};
+const CsNodeSchema CsClampSchema = {
+    .name = "Clamp", .size = sizeof(CsClamp), .type = &CsClampType, .init = clamp_init,
+};
+const CsNodeSchema CsAdderSchema = {
+    .name = "Adder", .size = sizeof(CsNode), .type = &CsAdderType, .init = stateless_init,
+};
+const CsNodeSchema CsIntegratorSchema = {
+    .name = "Integrator", .size = sizeof(CsIntegrator), .type = &CsIntegratorType, .init = integrator_init,
+};
+const CsNodeSchema CsUnitDelaySchema = {
+    .name = "UnitDelay", .size = sizeof(CsUnitDelay), .type = &CsUnitDelayType, .init = unit_delay_init,
+};
+const CsNodeSchema CsTemperatureRelaySchema = {
+    .name = "Relay", .size = sizeof(CsNode), .type = &CsTemperatureRelayType, .init = stateless_init,
+};

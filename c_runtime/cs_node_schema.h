@@ -34,15 +34,6 @@ typedef struct {
     size_t size;
 } CsNodeTarget;
 
-extern const CsNodeSchema CsPidSchema;
-extern const CsNodeSchema CsGainSchema;
-extern const CsNodeSchema CsSubtractorSchema;
-extern const CsNodeSchema CsClampSchema;
-extern const CsNodeSchema CsAdderSchema;
-extern const CsNodeSchema CsIntegratorSchema;
-extern const CsNodeSchema CsUnitDelaySchema;
-extern const CsNodeSchema CsTemperatureRelaySchema;
-
 typedef struct {
     CsInstruction *instructions;
     uint32_t *domain_rows;
@@ -101,5 +92,14 @@ bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_
 /* Resolve a model port name to its instruction-pool slot. */
 bool cs_schema_session_port(const CsSchemaSession *session, bool output, const char *name, uint32_t *slot);
 bool cs_schema_session_domain(const CsSchemaSession *session, const char *name, uint32_t *domain);
+
+extern const CsNodeSchema CsPidSchema;
+extern const CsNodeSchema CsGainSchema;
+extern const CsNodeSchema CsSubtractorSchema;
+extern const CsNodeSchema CsClampSchema;
+extern const CsNodeSchema CsAdderSchema;
+extern const CsNodeSchema CsIntegratorSchema;
+extern const CsNodeSchema CsUnitDelaySchema;
+extern const CsNodeSchema CsTemperatureRelaySchema;
 
 #endif
