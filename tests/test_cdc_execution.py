@@ -177,11 +177,14 @@ class CdcExecutionTests(unittest.TestCase):
         self.assertEqual(session.step({}, 0.02, domain="slow")["y"], 2.0)
         session.rewind(1)
         self.assertEqual(session.snapshot(), checkpoint)
-        session.pipeline.children["consumer"].k = 2e38
+        parameter = f"{session.pipeline.id}.consumer.k"
+        session.apply_config({parameter: 2e38})
         with self.assertRaisesRegex(ValueError, "finite f32"):
             session.step({}, 0.02, domain="slow")
-        self.assertEqual(session.snapshot(), checkpoint)
-        session.pipeline.children["consumer"].k = 1.0
+        self.assertEqual(session.snapshot(), {
+            **checkpoint, "parameters": {**checkpoint["parameters"], parameter: 2e38},
+        })
+        session.apply_config({parameter: 1.0})
         self.assertEqual(session.step({}, 0.02, domain="slow")["y"], 2.0)
         self.assertEqual(session.step({}, 0.02, domain="slow")["y"], 3.0)
 

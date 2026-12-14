@@ -27,7 +27,7 @@ class Integrator(Node):
     type_name = "Integrator"
     input_ports = ("in",)
     output_ports = ("out",)
-    parameter_names = ("gain",)
+    parameter_names = runtime_parameter_names = ("gain",)
     state_float_type = "f32"
     initial_fields = {"val": "initial"}
 
@@ -53,7 +53,7 @@ class Gain(Node):
     type_name = "Gain"
     input_ports = ("in",)
     output_ports = ("out",)
-    parameter_names = ("k",)
+    parameter_names = runtime_parameter_names = ("k",)
 
     def __init__(self, id: str, k: float = 1.0) -> None:
         super().__init__(id)
@@ -110,7 +110,7 @@ class Clamp(Node):
     type_name = "Clamp"
     input_ports = ("in",)
     output_ports = ("out",)
-    parameter_names = ("limit",)
+    parameter_names = runtime_parameter_names = ("limit",)
     nonnegative_parameters = ("limit",)
 
     def __init__(self, id: str, limit: float = 1.0) -> None:
@@ -127,7 +127,7 @@ class PID(Node):
     type_name = "PID"
     input_ports = ("in",)
     output_ports = ("out",)
-    parameter_names = ("kp", "ki", "kd", "i_limit", "d_tau")
+    parameter_names = runtime_parameter_names = ("kp", "ki", "kd", "i_limit", "d_tau")
     nonnegative_parameters = ("i_limit", "d_tau")
     state_float_type = "f32"
     initial_fields = {"integral": "initial_integral", "previous_error": "initial_previous_error",

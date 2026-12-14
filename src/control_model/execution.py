@@ -45,6 +45,11 @@ class ExecutionSession:
         self.table = compile_pipeline(pipeline)
         self.pipeline = pipeline
         self._node_paths = tuple(node.path for node in pipeline.walk())
+        self._parameter_fields = {
+            f"{call.path}.{name}": (call.node, name)
+            for call in self.table.calls
+            for name in call.node.runtime_parameter_names
+        }
         self.channels = {
             route.id: create_channel(route.config, self.table.signal_types[route.destination],
                                      f"CDC {route.id}")
@@ -99,6 +104,40 @@ class ExecutionSession:
         self.signals[f"in.{port}"] = sample
         for route in routes:
             self._emit({"tick": self.tick, **_channel_event("cdc_write", route, sample)})
+
+    def apply_config(self, updates: Mapping[str, object]) -> int:
+        """Update declared f32 parameters by full path between ticks.
+
+        Validate the entire batch before writing. The update leaves node state,
+        signals and the tick counter as they were.
+        """
+        parameters = self._validate_parameters(updates)
+        previous = {path: getattr(*self._parameter_fields[path]) for path in parameters}
+        try:
+            self._write_parameters(parameters)
+        except Exception:
+            self._write_parameters(previous)
+            raise
+        return len(parameters)
+
+    def _validate_parameters(self, updates: Mapping[str, object]) -> dict[str, float]:
+        if not isinstance(updates, Mapping):
+            raise ValueError("Configuration must map parameter paths to numbers")
+        parameters = {}
+        for path, value in updates.items():
+            if path not in self._parameter_fields:
+                raise ValueError(f"Unknown f32 parameter {path!r}")
+            node, name = self._parameter_fields[path]
+            number = finite_f32(value, path)
+            if name in node.nonnegative_parameters and number < 0.0:
+                raise ValueError(f"{path} must be nonnegative")
+            parameters[path] = number
+        return parameters
+
+    def _write_parameters(self, parameters: Mapping[str, float]) -> None:
+        for path, value in parameters.items():
+            node, name = self._parameter_fields[path]
+            setattr(node, name, value)
 
     def step(self, inputs: Mapping[str, SignalValue] | None = None, dt: float | None = None, *,
              domain: str | None = None) -> dict[str, SignalValue]:
@@ -168,10 +207,11 @@ class ExecutionSession:
                 self.observer_errors.append(exc)
 
     def snapshot(self) -> dict[str, Any]:
-        """Copy the current tick, node state, channel buffers, and named values."""
+        """Copy the tick, parameters, node state, channel buffers, and named values."""
         return deepcopy({
             "model": self.pipeline.id, "tick": self.tick,
             "node_paths": list(self._node_paths),
+            "parameters": {path: getattr(node, name) for path, (node, name) in self._parameter_fields.items()},
             "nodes": self.pipeline.snapshot(), "channels": {key: channel.snapshot()
                                                             for key, channel in self.channels.items()},
             "signals": self.signals, "outputs": self.outputs,
@@ -179,6 +219,7 @@ class ExecutionSession:
 
     def _apply_snapshot(self, snapshot: Mapping[str, Any]) -> None:
         """Restore a known checkpoint without inspecting the current node state."""
+        self._write_parameters(snapshot["parameters"])
         self.pipeline.restore(deepcopy(snapshot["nodes"]))
         for name, channel in self.channels.items():
             channel.restore(snapshot["channels"][name])
@@ -203,8 +244,13 @@ class ExecutionSession:
         outputs = {port: validate_value(sample, self.pipeline.output_types[port], f"output {port}")
                    for port, sample in snapshot["outputs"].items()}
         previous = self.snapshot()
+        parameters = previous["parameters"]
+        if "parameters" in snapshot:
+            parameters = self._validate_parameters(snapshot["parameters"])
+            if parameters.keys() != self._parameter_fields.keys():
+                raise ValueError("Snapshot parameters do not match model")
         try:
-            self._apply_snapshot({**snapshot, "signals": signals, "outputs": outputs})
+            self._apply_snapshot({**snapshot, "parameters": parameters, "signals": signals, "outputs": outputs})
             for call in self.table.calls:
                 _check_state(call.node.snapshot(), f"{call.path} state", call.node.state_float_type)
         except Exception:

@@ -96,6 +96,19 @@ slow.restore(checkpoint)
 
 Якщо такт завершується помилкою, стан вузлів, каналів і сигналів відновлюється до початку цього такту. `tick_report()` показує останню спробу й запитані підтверджені значення.
 
+### Змініть коефіцієнти між тактами
+
+Для сесії моделі `ThermalSil` передайте повні шляхи параметрів PID одним пакетом.
+
+```python
+session.apply_config({
+    "ThermalSil.controller.loop.pid.kp": 0.4,
+    "ThermalSil.controller.loop.pid.ki": 0.0,
+})
+```
+
+Сесія перевіряє пакет цілком перед записом. Нові значення діють із наступного такту й залишають накопичений інтеграл. `snapshot()["parameters"]` містить поточні значення. `restore()` відновлює їх зі знімка, а `rewind()` повертає значення на вибраному успішному такті. Знімки попереднього формату без `parameters` зберігають поточні налаштування сесії.
+
 ## 4. Виконайте модель в C
 
 ```python
@@ -108,6 +121,7 @@ export_node_schema(session.pipeline, "build/pid_gain.csn")
 - Для статичної моделі зберіть створений `control_pipeline.c` разом із `cs_execution.c`, `cs_operators.c` та `cs_cdc.c` зі скопійованого `c_runtime/`.
 - Для завантаження таблиці на пристрої підключіть `cs_node_schema.h`, додайте `cs_node_schema.c` і виділіть `CsSchemaStorage`. `.csn` v5 описує `f32` та `TemperatureSample`.
 - Застосунок вибирає домен і час виклику. Для буферизованого входу він передає зразки між тактами через згенеровану `control_write_input()` або `cs_execution_session_set_input()`.
+- Статична модель зі згенерованим символом `control` має `control_apply_config()` і `control_get_config()`. Пакет `CsConfigUpdate` використовує індекси `CONTROL_CONFIG_*` із заголовка. Викликайте оновлення між тактами.
 
 Збережіть приклад як `build/pid_gain/main.c`.
 

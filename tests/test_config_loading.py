@@ -37,6 +37,10 @@ class PortValue(ctypes.Structure):
         return self.sample.payload.f32
 
 
+class ConfigUpdate(ctypes.Structure):
+    _fields_ = [("index", ctypes.c_uint32), ("value", ctypes.c_float)]
+
+
 class ConfigLoadingTests(unittest.TestCase):
     def _compile_c(self, session, harness=None):
         build = tempfile.TemporaryDirectory()
@@ -80,6 +84,87 @@ class ConfigLoadingTests(unittest.TestCase):
         self.assertAlmostEqual(model.children["accumulate"].value, 20.0)
         session.rewind(1)
         self.assertAlmostEqual(model.children["accumulate"].value, 10.0)
+
+    def test_thermal_sil_updates_pid_between_ticks_and_rewinds_config(self):
+        path = CONFIG / "examples/thermal/thermal_sil.json"
+        session = load_pipeline(path, resolve_type=TYPES.get).start()
+        c_model, constants = self._compile_c(session)
+        c_apply = c_model.cs_test_apply_config
+        c_apply.argtypes = [ctypes.POINTER(ConfigUpdate), ctypes.c_uint32]
+        c_apply.restype = ctypes.c_bool
+        c_get = c_model.cs_test_get_config
+        c_get.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_float)]
+        c_get.restype = ctypes.c_bool
+        c_model.cs_test_tick.restype = ctypes.c_uint32
+
+        pid = "ThermalSil.controller.loop.pid"
+        kp, ki = f"{pid}.kp", f"{pid}.ki"
+        kp_index = constants["CONFIG_THERMALSIL_CONTROLLER_LOOP_PID_KP"]
+        ki_index = constants["CONFIG_THERMALSIL_CONTROLLER_LOOP_PID_KI"]
+
+        def c_parameter(index):
+            value = ctypes.c_float()
+            self.assertTrue(c_get(index, ctypes.byref(value)))
+            return value.value
+
+        def step(domain, inputs=None):
+            inputs = inputs or {}
+            frame = session.step(inputs, domain=domain)
+            c_inputs = (PortValue * len(inputs))(*(PortValue(constants[f"IN_{name.upper()}"], value)
+                                                    for name, value in inputs.items()))
+            c_outputs = (PortValue * len(frame))(*(PortValue(constants[f"OUT_{name.upper()}"], 0.0)
+                                                    for name in frame))
+            self.assertTrue(c_model.cs_test_step_io(constants[f"DOMAIN_{domain.upper()}"], 0.0, False,
+                                                   c_inputs, len(inputs), c_outputs, len(frame)))
+            self.assertEqual(frame, {name: output.value for name, output in zip(frame, c_outputs)})
+            return frame
+
+        self.assertEqual(step("command_irq", {"setpoint": 23.0})["target"], 23.0)
+        self.assertEqual(step("sensor_25hz")["measured"], 22.0)
+        self.assertAlmostEqual(step("control_10hz")["heater"], 0.912)
+        self.assertAlmostEqual(step("plant_50hz", {"ambient": 20.0})["temperature"], 21.994, delta=1e-6)
+        before = json.loads(json.dumps(session.snapshot()))
+        old_state = session.inspect(pid)["state"]
+        self.assertAlmostEqual(old_state["integral"], 0.012)
+
+        for key, bad in ((ki, math.nan), (ki, True), (ki, 1e40), (f"{pid}.i_limit", -1.0),
+                         (f"{pid}.integral", 0.0)):
+            with self.subTest(python_update=key, value=bad):
+                with self.assertRaises(ValueError):
+                    session.apply_config({kp: 0.4, key: bad})
+                self.assertEqual(session.snapshot(), before)
+        for index, bad in ((ki_index, math.nan), (kp_index, 0.2), (constants["CONFIG_COUNT"], 1.0)):
+            updates = (ConfigUpdate * 2)(ConfigUpdate(kp_index, 0.4), ConfigUpdate(index, bad))
+            self.assertFalse(c_apply(updates, len(updates)))
+            self.assertAlmostEqual(c_parameter(kp_index), 0.9)
+            self.assertAlmostEqual(c_parameter(ki_index), 0.12)
+
+        updates = (ConfigUpdate * 2)(ConfigUpdate(kp_index, 0.4), ConfigUpdate(ki_index, 0.0))
+        self.assertEqual(session.apply_config({kp: 0.4, ki: 0.0}), 2)
+        self.assertTrue(c_apply(updates, len(updates)))
+        self.assertAlmostEqual(c_parameter(kp_index), 0.4)
+        self.assertEqual(c_parameter(ki_index), 0.0)
+        self.assertEqual(c_model.cs_test_tick(), before["tick"])
+        changed = session.snapshot()
+        self.assertEqual(changed, {**before, "parameters": {**before["parameters"], kp: 0.4, ki: 0.0}})
+        self.assertAlmostEqual(step("control_10hz")["heater"], 0.412)
+        self.assertEqual(session.inspect(pid)["state"]["integral"], old_state["integral"])
+        step("plant_50hz", {"ambient": 20.0})
+
+        session.rewind(2)
+        self.assertEqual(session.snapshot(), before)
+        self.assertAlmostEqual(session.step(domain="control_10hz")["heater"], 0.924)
+        session.restore(changed)
+        self.assertEqual(session.snapshot(), changed)
+        invalid = json.loads(json.dumps(before))
+        invalid["nodes"]["controller"]["loop"]["pid"]["integral"] = "invalid"
+        with self.assertRaises(ValueError):
+            session.restore(invalid)
+        self.assertEqual(session.snapshot(), changed)
+        legacy = {key: value for key, value in before.items() if key != "parameters"}
+        session.restore(legacy)
+        self.assertEqual(session.snapshot(), changed)
+        self.assertAlmostEqual(session.step(domain="control_10hz")["heater"], 0.412)
 
     def test_thermal_sil_trajectory_matches_in_python_and_c(self):
         path = CONFIG / "examples/thermal/thermal_sil.json"

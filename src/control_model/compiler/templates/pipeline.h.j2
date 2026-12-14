@@ -26,5 +26,8 @@ CsTickFault {{ symbol }}_last_fault(void);
 bool {{ symbol }}_read_signal(const char *name, float *value);
 bool {{ symbol }}_read_value(const char *name, CsValue *value);
 bool {{ symbol }}_write_input(uint32_t slot, CsValue value);
+/* Apply an entire batch between ticks. Use the generated CONFIG_* indices. */
+bool {{ symbol }}_apply_config(const CsConfigUpdate *updates, uint32_t count);
+bool {{ symbol }}_get_config(uint32_t index, float *value);
 
 #endif

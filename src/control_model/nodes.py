@@ -23,6 +23,8 @@ class Node:
     output_types: Mapping[str, PortType] = {}
     state_float_type = "f64"
     parameter_names: tuple[str, ...] = ()
+    # Writable f32 parameters that the owning session can update and checkpoint.
+    runtime_parameter_names: tuple[str, ...] = ()
     nonnegative_parameters: tuple[str, ...] = ()
     initial_aliases: Mapping[str, str] = {}
     initial_fields: Mapping[str, str] = {}

@@ -67,7 +67,7 @@ def _layout(plan: ExecutionTable) -> CLayout:
     slot_types = tuple(type_names[_type_id(plan.signal_types[name])] for name in plan.names)
     signal_slots = plan.signal_slots
     rows: list[OperatorRow] = []
-    config: list[InitialValue] = []
+    config: dict[str, InitialValue] = {}
     node_initial_state: list[InitialValue] = []
     node_calls = {row.path: row for row in plan.instructions
                   if isinstance(row, Instruction) and row.kind != "delay_read"}
@@ -84,8 +84,8 @@ def _layout(plan: ExecutionTable) -> CLayout:
         params, state = operator_config(node)
         for name, value in params.items():
             target = f"{native.name}.{node_type.param_prefix}{name}"
-            config.append(InitialValue(target, finite_f32(value, f"{call.path}.{name}"),
-                                       name in node.nonnegative_parameters))
+            param_path = f"{call.path}.{name}"
+            config[param_path] = InitialValue(target, finite_f32(value, param_path), name in node.nonnegative_parameters)
         for name, sample in state.items():
             value = finite_f32(sample, f"{call.path}.{name} initial state")
             node_initial_state.append(InitialValue(f"{native.name}.state.{name}", value))
@@ -138,7 +138,7 @@ def _layout(plan: ExecutionTable) -> CLayout:
 
 
 def _constants(layout: CLayout) -> dict[str, int]:
-    constants: dict[str, int] = {"CDC_COUNT": len(layout.channels)}
+    constants = {"CDC_COUNT": len(layout.channels), "CONFIG_COUNT": len(layout.config)}
     groups = (
         ("DOMAIN", [(domain.name, index) for index, domain in enumerate(layout.domains)]),
         ("IN", layout.inputs.items()),
@@ -151,6 +151,12 @@ def _constants(layout: CLayout) -> dict[str, int]:
             if key in constants:
                 raise ValueError(f"Duplicate generated C constant {key!r}")
             constants[key] = value
+    for index, path in enumerate(layout.config):
+        label = re.sub(r"[^A-Za-z0-9_]", "_", path).upper()
+        key = f"CONFIG_{label}"
+        while key in constants:
+            key = f"{key}_{index}"
+        constants[key] = index
     return constants
 
 

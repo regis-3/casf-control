@@ -77,7 +77,7 @@ class CLayout:
     domain_rows: list[int]
     tick_rows: list[TickRow]
     domains: list[DomainRow]
-    config: list[InitialValue]
+    config: dict[str, InitialValue]
     node_initial_state: list[InitialValue]
     inputs: dict[str, int]
     outputs: dict[str, int]

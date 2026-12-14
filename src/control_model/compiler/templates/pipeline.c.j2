@@ -74,7 +74,7 @@ static {{ row.node.type.struct }} {{ row.node.name }} = {
 {% call(row) array('uint32_t', 'domain_rows', layout.domain_rows) %}{{ row }}u{% endcall %}
 
 
-{% call(value) array('CsFloatField', 'config', layout.config, '{0}') %}
+{% call(value) array('CsFloatField', 'config', layout.config.values(), '{0}') %}
 {.value = &{{ value.target }}, .initial = {{ value.initial | c_float }}{% if value.nonnegative %}, .nonnegative = true{% endif %}}
 {%- endcall %}
 
@@ -170,4 +170,12 @@ bool {{ symbol }}_read_value(const char *name, CsValue *value) {
 
 bool {{ symbol }}_write_input(uint32_t slot, CsValue value) {
     return cs_execution_session_set_input(&runtime, slot, value);
+}
+
+bool {{ symbol }}_apply_config(const CsConfigUpdate *updates, uint32_t count) {
+    return cs_execution_session_apply_config(&runtime, updates, count);
+}
+
+bool {{ symbol }}_get_config(uint32_t index, float *value) {
+    return cs_execution_session_get_config(&runtime, index, value);
 }
