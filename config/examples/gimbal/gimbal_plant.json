@@ -1,0 +1,21 @@
+{
+  "id": "GimbalPlant",
+  "domain": "physics_10khz",
+  "domains": {"physics_10khz": {"mode": "periodic", "dt": 0.0001, "max_dt": 0.001}},
+  "in": {"cmd_yaw": "f32", "cmd_pitch": "f32"},
+  "out": {"gyro_z": "f32", "gyro_y": "f32", "enc_pitch": "f32"},
+  "nodes": [
+    {"id": "yaw_delay", "type": "UnitDelay", "state_init": {"prev": 0.0}},
+    {"id": "pitch_delay", "type": "UnitDelay", "state_init": {"prev": 0.0}},
+    {"id": "yaw_axis", "type": "MotorInertia1D", "params": {"J": 0.015, "b": 0.02, "torque_scale": 0.0001}},
+    {"id": "pitch_axis", "type": "MotorInertia1D", "params": {"J": 0.012, "b": 0.018, "torque_scale": 0.0001}}
+  ],
+  "links": [
+    {"from": "in.cmd_yaw", "to": "yaw_delay.in"},
+    {"from": "yaw_delay.out", "to": "yaw_axis.torque"},
+    {"from": "yaw_axis.omega", "to": "out.gyro_z"},
+    {"from": "in.cmd_pitch", "to": "pitch_delay.in"},
+    {"from": "pitch_delay.out", "to": "pitch_axis.torque"},
+    {"from": "pitch_axis.[omega, angle]", "to": "out.[gyro_y, enc_pitch]"}
+  ]
+}

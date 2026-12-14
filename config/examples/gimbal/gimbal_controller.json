@@ -1,0 +1,20 @@
+{
+  "id": "GimbalController",
+  "domain": "fast_1khz",
+  "in": {
+    "joy_yaw": "f32", "joy_pitch": "f32", "gyro_z": "f32", "gyro_y": "f32", "enc_pitch": "f32"
+  },
+  "out": {"cmd_yaw": "f32", "cmd_pitch": "f32"},
+  "nodes": [
+    {"id": "zero", "type": "ConstSource", "params": {"val": 0.0}},
+    {"id": "yaw", "type": "CascadeAxisController"},
+    {"id": "pitch", "type": "CascadeAxisController", "params": {"pid_v3.kp": 9.8, "pid_v2.kp": 1.6}}
+  ],
+  "links": [
+    {"from": "in.[joy_yaw, gyro_z, enc_pitch]", "to": "yaw.[r_joy, w_imu, theta_pitch]"},
+    {"from": "in.[joy_pitch, gyro_y]", "to": "pitch.[r_joy, w_imu]"},
+    {"from": "zero.out", "to": "pitch.theta_pitch"},
+    {"from": "yaw.cmd", "to": "out.cmd_yaw"},
+    {"from": "pitch.cmd", "to": "out.cmd_pitch"}
+  ]
+}
