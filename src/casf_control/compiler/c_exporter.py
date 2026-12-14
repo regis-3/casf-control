@@ -205,11 +205,11 @@ def _runtime_directory() -> Path:
     if (source / "cs_runtime.h").is_file():
         return source
     try:
-        installed = distribution("control-model")
+        installed = distribution("casf-control")
     except PackageNotFoundError:
         installed = None
     if installed is not None:
-        relative = ("share", "control-model", "c_runtime", "cs_runtime.h")
+        relative = ("share", "casf-control", "c_runtime", "cs_runtime.h")
         target = Path(installed.locate_file(Path(*relative)))
         if target.is_file():
             return target.parent
@@ -218,7 +218,7 @@ def _runtime_directory() -> Path:
                 header = Path(installed.locate_file(entry))
                 if header.is_file():
                     return header.parent
-    raise FileNotFoundError("C runtime files are missing from control-model")
+    raise FileNotFoundError("C runtime files are missing from casf-control")
 
 
 def export_c(plan: ExecutionTable, directory: str | Path, symbol: str = "cs_model") -> tuple[Path, Path]:
@@ -230,7 +230,7 @@ def export_c(plan: ExecutionTable, directory: str | Path, symbol: str = "cs_mode
         "symbol": symbol, "prefix": symbol.upper(), "layout": layout,
         "constants": _constants(layout), "artifact_version": _ARTIFACT_VERSION,
     }
-    env = Environment(loader=PackageLoader("control_model.compiler", "templates"),
+    env = Environment(loader=PackageLoader("casf_control.compiler", "templates"),
                       undefined=StrictUndefined, autoescape=False,
                       trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
     env.filters.update(c_float=_c_float, c_value=_c_value, c_type=_c_type, c_comment=_comment, c_string=_c_string)

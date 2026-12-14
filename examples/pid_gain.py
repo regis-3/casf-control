@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from control_model import Gain, PID, Pipeline, load_pipeline
+from casf_control import Gain, PID, Pipeline, load_pipeline
 
 
 def load_model() -> Pipeline:

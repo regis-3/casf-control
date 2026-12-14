@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from control_model import Gain, PID, Pipeline, export_node_schema, load_pipeline
+from casf_control import Gain, PID, Pipeline, export_node_schema, load_pipeline
 
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -1,6 +1,6 @@
 import unittest
 
-from control_model import (
+from casf_control import (
     Adder, ExecutionSession, Gain, Integrator, Multiplexer, Node, Pipeline,
     UnitDelay, build_tick_dag, compile_pipeline, expanded_graph,
     deserialize_model, resolve_pipeline, serialize_model, slice_domain, slice_unit,

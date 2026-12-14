@@ -1,6 +1,6 @@
 """Run one operator as an independent execution session."""
 
-from control_model import Gain
+from casf_control import Gain
 
 
 def main() -> None:

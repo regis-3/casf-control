@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from control_model import ExecutionSession, encode_sample, export_node_schema, load_pipeline, slice_domain, slice_unit
+from casf_control import ExecutionSession, encode_sample, export_node_schema, load_pipeline, slice_domain, slice_unit
 from examples.temperature_sample import TEMPERATURE_SAMPLE, TemperatureRelay
 
 

@@ -1,4 +1,4 @@
-# Посібник розробника control_model
+# Посібник розробника casf_control
 
 [English version](developer-guide.md) · [Посібник користувача](user-guide.ua.md) · [Інтерактивний приклад PID → Gain](execution-table-visual.ua.html) · [Формати моделі та C](model-serialization.ua.md)
 
@@ -6,18 +6,18 @@
 
 | Крок | Що з’являється | Де в коді |
 | --- | --- | --- |
-| Прочитати й зібрати | `Pipeline` з ієрархією, типами портів і зв’язками | [Декодер](../src/control_model/schema_format.py), [збірка](../src/control_model/builder.py) |
-| Розв’язати посилання | `ResolvedPipeline` з повними шляхами, фактичними сигналами, доменами й маршрутами CDC | [Resolver](../src/control_model/resolver.py) |
-| Визначити залежності такту | `TickDag` з порядком викликів і категоріями входів | [Планування](../src/control_model/planning.py) |
-| Призначити слоти й записати дії | `ExecutionTable` з плоским списком інструкцій та їхніми індексами для кожного домену | [Моделі плану](../src/control_model/models/execution.py) |
-| Запустити такти | `ExecutionSession` з поточними сигналами, чергами, знімками й подіями | [Виконання](../src/control_model/execution.py) |
+| Прочитати й зібрати | `Pipeline` з ієрархією, типами портів і зв’язками | [Декодер](../src/casf_control/schema_format.py), [збірка](../src/casf_control/builder.py) |
+| Розв’язати посилання | `ResolvedPipeline` з повними шляхами, фактичними сигналами, доменами й маршрутами CDC | [Resolver](../src/casf_control/resolver.py) |
+| Визначити залежності такту | `TickDag` з порядком викликів і категоріями входів | [Планування](../src/casf_control/planning.py) |
+| Призначити слоти й записати дії | `ExecutionTable` з плоским списком інструкцій та їхніми індексами для кожного домену | [Моделі плану](../src/casf_control/models/execution.py) |
+| Запустити такти | `ExecutionSession` з поточними сигналами, чергами, знімками й подіями | [Виконання](../src/casf_control/execution.py) |
 
 ## Приклад controller FIFO drive
 
 Відкрийте [приклад FIFO](../examples/fifo_domains.py) і виконайте наведені фрагменти в одному Python-процесі з кореня репозиторію. `motor` множить команду на два, `monitor` повторює команду, а `held_motor` видає попередній вихід `motor`.
 
 ```python
-from control_model import build_tick_dag, compile_pipeline, resolve_pipeline, slice_domain
+from casf_control import build_tick_dag, compile_pipeline, resolve_pipeline, slice_domain
 from examples.fifo_domains import build_model
 
 model = build_model()
@@ -25,7 +25,7 @@ model = build_model()
 
 ## Від файла схеми до дерева
 
-[Завантажувач](../src/control_model/loader.py) знаходить і читає схеми JSON та YAML. Спільний [декодер](../src/control_model/schema_format.py) перевіряє поля й розгортає списки портів, а [builder](../src/control_model/builder.py) створює дерево `Pipeline`. Тип композита може посилатися на схему в будь-якому з двох вхідних форматів. Листові типи визначає функція `resolve_type` застосунку. `params` вузла задає аргументи оператора, а `state_init` — початкові значення стану. Для перевизначення всередині композита використовують шлях на кшталт `loop.pid.kp`.
+[Завантажувач](../src/casf_control/loader.py) знаходить і читає схеми JSON та YAML. Спільний [декодер](../src/casf_control/schema_format.py) перевіряє поля й розгортає списки портів, а [builder](../src/casf_control/builder.py) створює дерево `Pipeline`. Тип композита може посилатися на схему в будь-якому з двох вхідних форматів. Листові типи визначає функція `resolve_type` застосунку. `params` вузла задає аргументи оператора, а `state_init` — початкові значення стану. Для перевизначення всередині композита використовують шлях на кшталт `loop.pid.kp`.
 
 Порт композита — іменована точка підключення. Прямі з’єднання крізь нього можуть посилатися на той самий сигнал. Оператор отримує зразки в порядку оголошених портів. Власник `Pipeline` задає ієрархію, типи та зв’язки. Після прив’язки до сесії дерево запускається через плоску таблицю.
 
@@ -126,7 +126,7 @@ assert session.step(domain="slow") == {"motor": 6.0, "monitor": 3.0, "previous":
 Наслідуйте `Node`, оголосіть імена портів і реалізуйте `step()`. За замовчуванням порти мають тип `f32`. Для кількох виходів поверніть кортеж у порядку `output_ports`. Вузол зі станом реалізує парні `snapshot()` і `restore()` так, щоб відновити стан після частково виконаного такту.
 
 ```python
-from control_model import Node
+from casf_control import Node
 
 class Absolute(Node):
     type_name = "Absolute"
@@ -139,7 +139,7 @@ class Absolute(Node):
 assert Absolute("magnitude").start().step({"in": -3.0}) == {"out": 3.0}
 ```
 
-Для завантаження з JSON або YAML додайте цей клас до `resolve_type`. Імена у `parameter_names` описують аргументи конструктора, які закладаються в конфігурацію. `runtime_parameter_names` оголошує доступні для оновлення поля `f32`, а `nonnegative_parameters` — додаткові обмеження. Для експорту оператора в C потрібні його C-реалізація й відповідність у [генераторі](../src/control_model/compiler/c_exporter.py).
+Для завантаження з JSON або YAML додайте цей клас до `resolve_type`. Імена у `parameter_names` описують аргументи конструктора, які закладаються в конфігурацію. `runtime_parameter_names` оголошує доступні для оновлення поля `f32`, а `nonnegative_parameters` — додаткові обмеження. Для експорту оператора в C потрібні його C-реалізація й відповідність у [генераторі](../src/casf_control/compiler/c_exporter.py).
 
 ## Як це відображається в C
 

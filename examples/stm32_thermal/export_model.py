@@ -3,7 +3,7 @@
 from pathlib import Path
 import sys
 
-from control_model import Clamp, PID, Subtractor, load_pipeline
+from casf_control import Clamp, PID, Subtractor, load_pipeline
 
 ROOT = Path(__file__).resolve().parents[2]
 SYMBOL = "thermal_controller"

@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "control-model"
+name = "casf-control"
 version = "0.1.0"
 description = "Typed control models for Python and portable C"
 readme = "README.md"
@@ -14,7 +14,7 @@ dependencies = ["Jinja2>=3.1,<4", "PyYAML>=6,<7"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-"control_model.compiler" = ["templates/*.j2"]
+"casf_control.compiler" = ["templates/*.j2"]
 
 [tool.setuptools.data-files]
-"share/control-model/c_runtime" = ["c_runtime/*.c", "c_runtime/*.h"]
+"share/casf-control/c_runtime" = ["c_runtime/*.c", "c_runtime/*.h"]

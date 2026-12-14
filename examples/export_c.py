@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pid_gain import load_model
 
-from control_model import export_node_schema
+from casf_control import export_node_schema
 
 
 def main() -> None:

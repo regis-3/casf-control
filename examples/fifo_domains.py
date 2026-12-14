@@ -1,6 +1,6 @@
 """Share one FIFO sample between two consumers and run the slow domain separately."""
 
-from control_model import Gain, Pipeline, UnitDelay, slice_domain
+from casf_control import Gain, Pipeline, UnitDelay, slice_domain
 
 
 def build_model() -> Pipeline:

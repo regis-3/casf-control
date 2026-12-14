@@ -1,4 +1,4 @@
-# control_model documentation · Документація
+# casf_control documentation · Документація
 
 | English | Українська |
 | --- | --- |

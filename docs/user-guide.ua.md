@@ -1,8 +1,8 @@
-# Посібник користувача control_model
+# Посібник користувача casf_control
 
 [English version](user-guide.md) · [Посібник розробника](developer-guide.ua.md) · [Формати моделі та C](model-serialization.ua.md)
 
-У `control_model` можна зібрати модель керування або обробки сигналів, виконати її в Python та експортувати підтримувані моделі в C. Застосунок подає вхідні зразки й вирішує, коли викликати кожен домен.
+У `casf_control` можна зібрати модель керування або обробки сигналів, виконати її в Python та експортувати підтримувані моделі в C. Застосунок подає вхідні зразки й вирішує, коли викликати кожен домен.
 
 ## 1. Встановіть бібліотеку й запустіть оператор
 
@@ -14,7 +14,7 @@ python3 examples/gain.py
 ```
 
 ```python
-from control_model import Gain
+from casf_control import Gain
 
 session = Gain("scale", k=2.0).start()
 assert session.step({"in": 3.0}) == {"out": 6.0}
@@ -27,7 +27,7 @@ assert session.step({"in": 3.0}) == {"out": 6.0}
 У цій моделі два оператори множення. `in.x` позначає вхід моделі, а `first.out` — вихід дочірнього вузла. `expose()` зʼєднує вихід вузла з виходом моделі. Кортеж імен задає порти `f32`. Для явних типів передайте словник на кшталт `{"x": "f32"}`.
 
 ```python
-from control_model import Gain, Pipeline
+from casf_control import Gain, Pipeline
 
 model = Pipeline("ScaleTwice", ("x",), ("y",))
 model.add(Gain("first", k=2.0), inputs={"in": "in.x"})
@@ -39,7 +39,7 @@ assert model.start().step({"x": 4.0}) == {"y": 24.0}
 Для JSON і YAML використовуйте `load_pipeline(path, resolve_type=types.get)`. Функція пошуку зіставляє імена типів із класами операторів. Складені типи завантажувач шукає поруч із моделлю, у каталогах `library/` на батьківських рівнях і в явно переданих `search_paths`. Порядок виконання визначають звʼязки. У цьому прикладі PID виконується перед Gain, хоча в JSON Gain записано першим.
 
 ```python
-from control_model import Gain, PID, load_pipeline
+from casf_control import Gain, PID, load_pipeline
 
 types = {"PID": PID, "Gain": Gain}
 model = load_pipeline("config/examples/pid_gain/controller.json", resolve_type=types.get)

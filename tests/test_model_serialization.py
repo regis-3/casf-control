@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from control_model import (Clamp, ExecutionSession, Gain, Integrator,
+from casf_control import (Clamp, ExecutionSession, Gain, Integrator,
                            PID, Pipeline, Subtractor, UnitDelay, deserialize_model,
                            expanded_graph, load_pipeline, save_model, serialize_model)
 

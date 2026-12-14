@@ -2,9 +2,9 @@ prefix=${pcfiledir}/../..
 libdir=${prefix}/lib
 includedir=${prefix}/include
 
-Name: control-model
+Name: casf-control
 Description: Portable execution runtime for typed control models
 Version: 0.1.0
-Libs: -L${libdir} -lcontrol_model
+Libs: -L${libdir} -lcasf_control
 Libs.private: -lm
 Cflags: -I${includedir}

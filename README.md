@@ -15,7 +15,7 @@ python3 -m pip install .
 ## Run a model
 
 ```python
-from control_model import Gain
+from casf_control import Gain
 
 session = Gain("scale", k=2.0).start()
 assert session.step({"in": 3.0}) == {"out": 6.0}
@@ -24,7 +24,7 @@ assert session.step({"in": 3.0}) == {"out": 6.0}
 The same session API runs a model loaded from JSON or YAML. This JSON model computes a PID step and scales its output.
 
 ```python
-from control_model import Gain, PID, load_pipeline
+from casf_control import Gain, PID, load_pipeline
 
 types = {"PID": PID, "Gain": Gain}
 model = load_pipeline("config/examples/pid_gain/controller.json", resolve_type=types.get)
@@ -47,7 +47,7 @@ python3 examples/export_c.py
 make install PREFIX="$PWD/build/install"
 cc -std=c11 -I build/pid_gain -I build/install/include \
   examples/pid_gain_host.c build/pid_gain/control_pipeline.c \
-  -L build/install/lib -lcontrol_model -lm -o build/pid_gain/host
+  -L build/install/lib -lcasf_control -lm -o build/pid_gain/host
 build/pid_gain/host
 ```
 

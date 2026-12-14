@@ -3,7 +3,7 @@
 from math import isclose
 from pathlib import Path
 
-from control_model import Clamp, Gain, Integrator, PID, Subtractor, UnitDelay, load_pipeline
+from casf_control import Clamp, Gain, Integrator, PID, Subtractor, UnitDelay, load_pipeline
 
 
 def main() -> None:

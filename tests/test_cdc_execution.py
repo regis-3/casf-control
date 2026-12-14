@@ -1,10 +1,10 @@
 import json
 import unittest
 
-from control_model import (Adder, CdcSpec, ExecutionSession, Gain, Integrator, Node,
+from casf_control import (Adder, CdcSpec, ExecutionSession, Gain, Integrator, Node,
                            NodeSpec, Pipeline, StructType, build_pipeline,
                            deserialize_model, expanded_graph, serialize_model, slice_unit)
-from control_model.cdc import FifoChannel
+from casf_control.cdc import FifoChannel
 
 
 def crossing(mode, *, capacity=2):

@@ -1,10 +1,10 @@
-# `control_model` — Domain, Project Overview, Requirements, Risks & Execution Trade-offs
+# `casf_control` — Domain, Project Overview, Requirements, Risks & Execution Trade-offs
 
 The current execution rules, CDC timing examples, and snapshot format are documented in the [Ukrainian manual](developer-guide.ua.md).
 
 ## 1. Domain & Problem Space
 
-`control_model` operates in the domain of **deterministic real-time control systems, signal processing pipelines, and embedded firmware execution** (multi-rate control loops, sensor/inertial pipelines, actuation blocks, and simulation/testing environments).
+`casf_control` operates in the domain of **deterministic real-time control systems, signal processing pipelines, and embedded firmware execution** (multi-rate control loops, sensor/inertial pipelines, actuation blocks, and simulation/testing environments).
 
 Unlike general-purpose task DAGs or visual "Blueprint" scripting graphs, control systems are characterized by:
 
@@ -18,11 +18,11 @@ Unlike general-purpose task DAGs or visual "Blueprint" scripting graphs, control
 
 ## 2. Project Overview
 
-`control_model` is a lightweight, environment-agnostic functional control-system core library. It separates **what the system computes** (hierarchical nodes, inherited/overridden parameters, states, domains, clock-domain crossing (CDC) channels, and explicit system boundaries) from **how and where it runs** (tabular execution in Python or C, with scheduling and supervision supplied by the application).
+`casf_control` is a lightweight, environment-agnostic functional control-system core library. It separates **what the system computes** (hierarchical nodes, inherited/overridden parameters, states, domains, clock-domain crossing (CDC) channels, and explicit system boundaries) from **how and where it runs** (tabular execution in Python or C, with scheduling and supervision supplied by the application).
 
 The component provides tools for creating, validating, simulating, and exporting models. STM32 is one possible target environment.
 
-`CASF` names the broader project. This component and its API are named `control_model`; the [manual](developer-guide.ua.md) maps its model, planner, executor, and C export.
+`CASF` names the broader project. This component and its API are named `casf_control`; the [manual](developer-guide.ua.md) maps its model, planner, executor, and C export.
 
 ## 3. Requirements
 
@@ -88,6 +88,6 @@ Other stateful operators compute outputs and next state from current inputs and 
 
 2. **Not a Visual Low-Code / Blueprint Editor:** There is no visual canvas editor; models are defined structurally in code/data, which favors engineering clarity and version control over drag-and-drop authoring.
 
-3. **Not a Full RTOS or Hardware HAL:** `control_model` does not replace FreeRTOS/Zephyr/bare-metal schedulers, interrupts, or STM32 HAL/LL peripheral drivers.
+3. **Not a Full RTOS or Hardware HAL:** `casf_control` does not replace FreeRTOS/Zephyr/bare-metal schedulers, interrupts, or STM32 HAL/LL peripheral drivers.
 
 4. **Requires Explicit Discipline on Loops & Domains:** Users must explicitly model delays/states and domain boundaries rather than relying on automatic flow guessing.

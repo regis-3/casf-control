@@ -1,8 +1,8 @@
-# control_model user guide
+# casf_control user guide
 
 [Українська версія](user-guide.ua.md) · [Developer guide](developer-guide.md) · [Model and C formats](model-serialization.md)
 
-Use `control_model` to build a signal-processing or control model, run it in Python, and export supported models for C. The application supplies input samples and decides when each domain runs.
+Use `casf_control` to build a signal-processing or control model, run it in Python, and export supported models for C. The application supplies input samples and decides when each domain runs.
 
 ## 1. Install and run one operator
 
@@ -14,7 +14,7 @@ python3 examples/gain.py
 ```
 
 ```python
-from control_model import Gain
+from casf_control import Gain
 
 session = Gain("scale", k=2.0).start()
 assert session.step({"in": 3.0}) == {"out": 6.0}
@@ -27,7 +27,7 @@ A node declares named input and output ports. `start()` creates an independent e
 This Python model connects two gains. `in.x` names a model input and `first.out` names an output of a child node. `expose()` connects a child output to the model output. Tuple declarations default to `f32` ports. A mapping such as `{"x": "f32"}` specifies types explicitly.
 
 ```python
-from control_model import Gain, Pipeline
+from casf_control import Gain, Pipeline
 
 model = Pipeline("ScaleTwice", ("x",), ("y",))
 model.add(Gain("first", k=2.0), inputs={"in": "in.x"})
@@ -39,7 +39,7 @@ assert model.start().step({"x": 4.0}) == {"y": 24.0}
 Use `load_pipeline(path, resolve_type=types.get)` for JSON or YAML. The lookup maps type names to operator classes. The loader also resolves composite types in the model directory, ancestor `library/` directories, and any explicit `search_paths`. Connections determine execution order. In the example below, PID executes before Gain even though Gain is listed first in JSON.
 
 ```python
-from control_model import Gain, PID, load_pipeline
+from casf_control import Gain, PID, load_pipeline
 
 types = {"PID": PID, "Gain": Gain}
 model = load_pipeline("config/examples/pid_gain/controller.json", resolve_type=types.get)

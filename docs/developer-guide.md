@@ -1,4 +1,4 @@
-# control_model developer guide
+# casf_control developer guide
 
 [Українська версія](developer-guide.ua.md) · [User guide](user-guide.md) · [Interactive PID → Gain](execution-table-visual.ua.html) · [Model and C formats](model-serialization.md)
 
@@ -6,18 +6,18 @@
 
 | Stage | Result | Entry point and implementation |
 | --- | --- | --- |
-| Decode and build | A `Pipeline` tree with ports, types, and declared links | `load_pipeline()` in [loader.py](../src/control_model/loader.py), [schema_format.py](../src/control_model/schema_format.py), and [builder.py](../src/control_model/builder.py) |
-| Resolve links | A `ResolvedPipeline` with full paths, signal types, domain groups, and CDC routes | `resolve_pipeline()` in [resolver.py](../src/control_model/resolver.py) |
-| Order a tick | A `TickDag` with named dependencies and ordered calls | `build_tick_dag()` in [planning.py](../src/control_model/planning.py) |
-| Bind actions and slots | An `ExecutionTable` with flat instructions and a row list for each domain | `compile_pipeline()` in [planning.py](../src/control_model/planning.py), records in [models/execution.py](../src/control_model/models/execution.py) |
-| Run and inspect | An `ExecutionSession` with live signals, node state, channel buffers, and checkpoints | `model.start()` in [nodes.py](../src/control_model/nodes.py), `step()` in [execution.py](../src/control_model/execution.py) |
+| Decode and build | A `Pipeline` tree with ports, types, and declared links | `load_pipeline()` in [loader.py](../src/casf_control/loader.py), [schema_format.py](../src/casf_control/schema_format.py), and [builder.py](../src/casf_control/builder.py) |
+| Resolve links | A `ResolvedPipeline` with full paths, signal types, domain groups, and CDC routes | `resolve_pipeline()` in [resolver.py](../src/casf_control/resolver.py) |
+| Order a tick | A `TickDag` with named dependencies and ordered calls | `build_tick_dag()` in [planning.py](../src/casf_control/planning.py) |
+| Bind actions and slots | An `ExecutionTable` with flat instructions and a row list for each domain | `compile_pipeline()` in [planning.py](../src/casf_control/planning.py), records in [models/execution.py](../src/casf_control/models/execution.py) |
+| Run and inspect | An `ExecutionSession` with live signals, node state, channel buffers, and checkpoints | `model.start()` in [nodes.py](../src/casf_control/nodes.py), `step()` in [execution.py](../src/casf_control/execution.py) |
 
 ## Follow a command through FIFO
 
 Open [the FIFO example](../examples/fifo_domains.py) and run these snippets in one Python process from the repository root. `motor` doubles the command, `monitor` echoes it, and `held_motor` exposes the motor's previous output.
 
 ```python
-from control_model import build_tick_dag, compile_pipeline, resolve_pipeline, slice_domain
+from casf_control import build_tick_dag, compile_pipeline, resolve_pipeline, slice_domain
 from examples.fifo_domains import build_model
 
 model = build_model()
@@ -25,7 +25,7 @@ model = build_model()
 
 ## From a schema file to the tree
 
-The [loader](../src/control_model/loader.py) finds and parses JSON and YAML schemas. Both file formats pass through the same [decoder](../src/control_model/schema_format.py) to check fields and expand port lists. The [builder](../src/control_model/builder.py) creates the `Pipeline` tree. A composite type can reference a schema in either input format. The application's `resolve_type` function provides leaf types. A node's `params` supplies constructor parameters, and `state_init` supplies initial state. An override such as `loop.pid.kp` addresses a parameter in a nested component.
+The [loader](../src/casf_control/loader.py) finds and parses JSON and YAML schemas. Both file formats pass through the same [decoder](../src/casf_control/schema_format.py) to check fields and expand port lists. The [builder](../src/casf_control/builder.py) creates the `Pipeline` tree. A composite type can reference a schema in either input format. The application's `resolve_type` function provides leaf types. A node's `params` supplies constructor parameters, and `state_init` supplies initial state. An override such as `loop.pid.kp` addresses a parameter in a nested component.
 
 A composite port is a named connection point. Direct links along a path can resolve to the same signal. Operators receive samples in declared port order. The `Pipeline` owns the hierarchy, port types, and links. Once bound to a session, the tree runs through a flat table.
 
@@ -124,7 +124,7 @@ Python instructions hold references to live nodes. `start()` deep-copies the mod
 Subclass `Node`, declare the port names, and implement `step()`. Ports default to `f32`. Return multiple outputs as a tuple in `output_ports` order. A stateful node implements paired `snapshot()` and `restore()` methods so a failed tick can restore it.
 
 ```python
-from control_model import Node
+from casf_control import Node
 
 class Absolute(Node):
     type_name = "Absolute"
@@ -137,7 +137,7 @@ class Absolute(Node):
 assert Absolute("magnitude").start().step({"in": -3.0}) == {"out": 3.0}
 ```
 
-Expose the class through `resolve_type` for JSON and YAML loading. `parameter_names` declares constructor parameters used in model configuration. `runtime_parameter_names` declares writable `f32` fields for between-tick updates, with optional limits in `nonnegative_parameters`. Exporting an operator to C requires a C implementation and a mapping in the [generator](../src/control_model/compiler/c_exporter.py).
+Expose the class through `resolve_type` for JSON and YAML loading. `parameter_names` declares constructor parameters used in model configuration. `runtime_parameter_names` declares writable `f32` fields for between-tick updates, with optional limits in `nonnegative_parameters`. Exporting an operator to C requires a C implementation and a mapping in the [generator](../src/casf_control/compiler/c_exporter.py).
 
 ## Map Python to C
 

@@ -7,11 +7,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from control_model import (Adder, Clamp, ExecutionSession, Gain, Integrator,
+from casf_control import (Adder, Clamp, ExecutionSession, Gain, Integrator,
                            PID, Pipeline, Relay, StructType, Subtractor, UnitDelay,
                            deserialize_model, encode_sample, expanded_graph, export_node_schema, load_pipeline, serialize_model,
                            slice_unit)
-from control_model.cdc import create_channel
+from casf_control.cdc import create_channel
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"

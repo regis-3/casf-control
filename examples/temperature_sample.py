@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from control_model import Relay, StructType, encode_sample, load_pipeline
+from casf_control import Relay, StructType, encode_sample, load_pipeline
 
 TEMPERATURE_SAMPLE = StructType("TemperatureSample", {"temperature": "f32", "valid": "bool"})
 

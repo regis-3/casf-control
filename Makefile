@@ -7,7 +7,7 @@ BUILD_DIR ?= build/c_runtime
 runtime_sources := $(wildcard c_runtime/*.c)
 runtime_headers := $(wildcard c_runtime/*.h)
 objects := $(patsubst c_runtime/%.c,$(BUILD_DIR)/%.o,$(runtime_sources))
-archive := $(BUILD_DIR)/libcontrol_model.a
+archive := $(BUILD_DIR)/libcasf_control.a
 
 .PHONY: all install
 all: $(archive)
@@ -24,4 +24,4 @@ install: $(archive)
 		"$(DESTDIR)$(PREFIX)/lib/pkgconfig"
 	install -m 644 "$(archive)" "$(DESTDIR)$(PREFIX)/lib/"
 	install -m 644 $(runtime_headers) "$(DESTDIR)$(PREFIX)/include/c_runtime/"
-	install -m 644 c_runtime/control-model.pc "$(DESTDIR)$(PREFIX)/lib/pkgconfig/"
+	install -m 644 c_runtime/casf-control.pc "$(DESTDIR)$(PREFIX)/lib/pkgconfig/"
