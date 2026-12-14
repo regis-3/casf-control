@@ -13,11 +13,12 @@ from pathlib import Path
 from typing import Any, cast
 
 from .cdc import create_channel
-from .models.execution import ExecutionTable, Instruction
-from .models.graph import _Route
-from .models.ports import Signal, validate_value
+from .models.execution import CdcInstruction, Instruction
+from .models.resolved_pipeline import _Route
+from .models.ports import SignalValue, validate_value
 from .nodes import Pipeline
 from .numeric import finite_f32
+from .operators import UnitDelay
 from .planning import compile_pipeline
 
 
@@ -35,9 +36,12 @@ def _check_state(value: Any, label: str, float_type: str) -> None:
 class ExecutionSession:
     """Owns channels, signal history, checkpoints, and observers; nodes own their state."""
 
-    def __init__(self, pipeline: Pipeline) -> None:
+    def __init__(self, pipeline: Pipeline, *, history_limit: int | None = None,
+                 trace_nodes: bool = True) -> None:
         if pipeline.parent is not None or pipeline._session_bound or pipeline._frozen:
             raise ValueError("Pipeline already has an execution session")
+        if history_limit is not None and (type(history_limit) is not int or history_limit < 1):
+            raise ValueError("history_limit must be a positive checkpoint count")
         self.table = compile_pipeline(pipeline)
         self.pipeline = pipeline
         self._node_paths = tuple(node.path for node in pipeline.walk())
@@ -46,28 +50,105 @@ class ExecutionSession:
                                      f"CDC {route.id}")
             for route in self.table.routes
         }
-        self.signals: dict[str, Signal] = {}
+        self._input_routes: dict[str, list[_Route]] = {}
+        for route in self.table.routes:
+            port = route.input_port
+            if port is not None:
+                self._input_routes.setdefault(port, []).append(route)
+        self.signals: dict[str, SignalValue] = {}
         self.tick = 0
         # Attempt IDs belong to the event history, outside simulation checkpoints.
         self._attempt_id = 0
-        self.outputs: dict[str, Signal] = {}
+        self.outputs: dict[str, SignalValue] = {}
         self.events: list[dict[str, Any]] = []
         self.observer_errors: list[Exception] = []
         self._subscribers: list[Callable[[dict[str, Any]], None]] = []
+        self._history_limit = history_limit
+        self._trace_nodes = trace_nodes
+        self.paused = False
+        self._executor = TableExecutor(self)
         pipeline._session_bound = True
         pipeline.freeze()
         self._history = [self.snapshot()]
 
-    @property
-    def plan(self) -> ExecutionTable:
-        """Return the compiled table under its original attribute name."""
-        return self.table
+    def describe(self) -> dict[str, Any]:
+        """Describe the graph and attach the current buffers to its channel blocks."""
+        from .export import expanded_graph
+
+        graph = expanded_graph(self.table.resolved_pipeline)
+        states = {route.channel_id: self.channels[route.id].snapshot() for route in self.table.routes}
+        for channel in graph["channels"]:
+            if channel["id"] in states:
+                channel["state"] = states[channel["id"]]
+        return graph
 
     def export_c(self, directory: str | Path, symbol: str = "cs_model") -> tuple[Path, Path]:
         """Export the table with the model's initial state and configured parameters."""
         from .compiler.c_exporter import export_c
 
         return export_c(self.table, directory, symbol)
+
+    def write_input(self, port: str, value: SignalValue) -> None:
+        """Deliver one sample between ticks from the task that drives the session."""
+        if port not in self.pipeline.input_types:
+            raise ValueError(f"Unknown input port {port!r}")
+        sample = validate_value(value, self.pipeline.input_types[port], f"input {port}")
+        routes = self._input_routes.get(port, ())
+        for route in routes:
+            self.channels[route.id].write(sample)
+        self.signals[f"in.{port}"] = sample
+        for route in routes:
+            self._emit({"tick": self.tick, **_channel_event("cdc_write", route, sample)})
+
+    def step(self, inputs: Mapping[str, SignalValue] | None = None, dt: float | None = None, *,
+             domain: str | None = None) -> dict[str, SignalValue]:
+        """Run one domain tick and return the available outputs by port name.
+
+        Omitted inputs retain their last supplied values. Omit dt to use the
+        configured timing. A failed tick restores state and raises its error.
+        Deliver buffered inputs between ticks via write_input().
+        """
+        if self.paused:
+            raise RuntimeError("Execution session is paused")
+        return self._executor.step({} if inputs is None else inputs, dt, domain=domain)
+
+    def pause(self) -> None:
+        """Pause ticks while allowing the application to queue incoming samples."""
+        self.paused = True
+
+    def resume(self) -> None:
+        self.paused = False
+
+    def read_signal(self, name: str) -> SignalValue:
+        """Read a committed signal or a named field, for example thermal.sensor.sample.valid."""
+        if name in self.signals:
+            return deepcopy(self.signals[name])
+        signal, _, field = name.rpartition(".")
+        sample = self.signals.get(signal)
+        if isinstance(sample, dict) and field in sample:
+            return sample[field]
+        raise KeyError(name)
+
+    def inspect(self, path: str) -> dict[str, Any]:
+        """Copy one named signal, node state, or CDC buffer at the current tick."""
+        node = self.table.resolved_pipeline.nodes.get(path)
+        if node is not None:
+            return {"kind": "node", "path": path, "tick": self.tick, "state": deepcopy(node.snapshot())}
+        for route in self.table.routes:
+            if path in (route.id, route.link_id, route.channel_id):
+                state = self.channels[route.id].snapshot()
+                return {"kind": "cdc", "link_id": route.link_id, "channel_id": route.channel_id,
+                        "tick": self.tick, "state": deepcopy(state)}
+        return {"kind": "signal", "path": path, "tick": self.tick, "value": self.read_signal(path)}
+
+    def tick_report(self, *paths: str) -> dict[str, Any]:
+        """Describe the last tick attempt and optionally inspect current committed values."""
+        report = next((event for event in reversed(self.events)
+                       if event["kind"] in ("tick_committed", "tick_failed")), None)
+        events = [] if report is None else [event for event in self.events
+                                           if event.get("attempt_id") == report["attempt_id"]]
+        return {"tick": self.tick, "attempt": deepcopy(report), "events": deepcopy(events),
+                "signals_and_state": [self.inspect(path) for path in paths]}
 
     def subscribe(self, callback: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
         """Register an event observer and return a function that removes it."""
@@ -117,10 +198,10 @@ class ExecutionSession:
         if type(snapshot["tick"]) is not int or snapshot["tick"] < 0:
             raise ValueError("Snapshot tick must be a nonnegative integer")
 
-        signals = {name: validate_value(value, self.table.signal_types[name], f"signal {name}")
-                   for name, value in snapshot["signals"].items()}
-        outputs = {port: validate_value(value, self.pipeline.output_types[port], f"output {port}")
-                   for port, value in snapshot["outputs"].items()}
+        signals = {name: validate_value(sample, self.table.signal_types[name], f"signal {name}")
+                   for name, sample in snapshot["signals"].items()}
+        outputs = {port: validate_value(sample, self.pipeline.output_types[port], f"output {port}")
+                   for port, sample in snapshot["outputs"].items()}
         previous = self.snapshot()
         try:
             self._apply_snapshot({**snapshot, "signals": signals, "outputs": outputs})
@@ -146,14 +227,15 @@ class ExecutionSession:
         self._emit({"kind": "rewound", "tick": self.tick, "steps": steps})
 
 
-def _channel_event(kind: str, route: _Route, value: Signal | None) -> dict[str, Any]:
+def _channel_event(kind: str, route: _Route, sample: SignalValue | None) -> dict[str, Any]:
     return {
         "kind": kind,
         "channel_id": route.channel_id,
         "link": route.id,
+        "link_id": route.link_id,
         "source": route.source_endpoint,
         "destination": route.destination_endpoint,
-        "value": value,
+        "value": sample,
     }
 
 
@@ -162,23 +244,7 @@ class TableExecutor:
 
     def __init__(self, session: ExecutionSession) -> None:
         self.session = session
-        table = session.table
-        slots = table.signal_slots
-        self.slots = slots.copy()
-        self.signal_names = table.names
-        self.instructions = table.instructions
-        self.output_keys = {port: slots[name] for port, name in table.outputs.items()}
-
-    def read_signal(self, name: str) -> Signal:
-        """Read a committed signal or a named field, for example thermal.sensor.sample.valid."""
-        signals = self.session.signals
-        if name in signals:
-            return deepcopy(signals[name])
-        signal, _, field = name.rpartition(".")
-        value = signals.get(signal)
-        if isinstance(value, dict) and field in value:
-            return value[field]
-        raise KeyError(name)
+        self.signal_names = session.table.names
 
     def _select_domain(self, domain: str | None) -> str | None:
         domains = self.session.table.domains
@@ -190,7 +256,7 @@ class TableExecutor:
             raise ValueError(f"Unknown execution domain {domain!r}")
         return domain
 
-    def _run_instruction(self, instruction: Instruction, values: list[Signal | None], dt: float,
+    def _run_instruction(self, instruction: Instruction, values: list[SignalValue | None], dt: float,
                          attempts: list[dict[str, Any]]) -> None:
         path, node = instruction.path, instruction.node
         input_slots, output_slots = instruction.inputs, instruction.outputs
@@ -200,14 +266,17 @@ class TableExecutor:
             "output_signals": tuple(self.signal_names[slot] for slot in output_slots),
             "state_before": deepcopy(node.snapshot()),
         }
-        arguments: tuple[Signal, ...] = ()
+        arguments: tuple[SignalValue, ...] = ()
         produced: Any = None
+        fault_signal = None
         try:
-            arguments = tuple(
-                validate_value(values[slot], node.input_types[port],
-                               f"{path} input {port} ({self.signal_names[slot]})")
-                for port, slot in zip(node.input_ports, input_slots)
-            )
+            inputs = []
+            for port, slot in zip(node.input_ports, input_slots):
+                fault_signal = self.signal_names[slot]
+                inputs.append(validate_value(values[slot], node.input_types[port],
+                                             f"{path} input {port} ({fault_signal})"))
+            arguments = tuple(inputs)
+            fault_signal = self.signal_names[output_slots[0]] if len(output_slots) == 1 else None
             produced = node.step(*arguments, dt=dt)
             raw_outputs: tuple[object, ...]
             if not output_slots:
@@ -218,10 +287,11 @@ class TableExecutor:
                 raw_outputs = tuple(produced)
             if len(raw_outputs) != len(output_slots):
                 raise ValueError(f"{path}: incorrect number of outputs")
-            result = tuple(
-                validate_value(value, node.output_types[port], f"{path} output {port}")
-                for port, value in zip(node.output_ports, raw_outputs)
-            )
+            outputs = []
+            for port, slot, sample in zip(node.output_ports, output_slots, raw_outputs):
+                fault_signal = self.signal_names[slot]
+                outputs.append(validate_value(sample, node.output_types[port], f"{path} output {port}"))
+            result = tuple(outputs)
             state = deepcopy(node.snapshot())
             _check_state(state, f"{path} state", node.state_float_type)
         except Exception as exc:
@@ -230,19 +300,14 @@ class TableExecutor:
             except Exception:
                 attempted_state = None
             attempts.append({**event, "inputs": arguments, "outputs": produced,
-                             "state_attempted": attempted_state, "error": str(exc)})
+                             "state_attempted": attempted_state, "signal": fault_signal, "error": str(exc)})
             raise
-        for slot, value in zip(output_slots, result):
-            values[slot] = value
+        for slot, sample in zip(output_slots, result):
+            values[slot] = sample
         attempts.append({**event, "inputs": arguments, "outputs": result, "state_after": state})
 
-    def step(self, inputs: Mapping[str, Signal], dt: float | None = None, *,
-             domain: str | None = None) -> dict[str, Signal]:
-        """Run one domain tick and return the available outputs by port name.
-
-        Omitted inputs retain their last committed values. Omit dt to use the
-        configured timing. A failed tick restores state and raises its error.
-        """
+    def step(self, inputs: Mapping[str, SignalValue], dt: float | None = None, *,
+             domain: str | None = None) -> dict[str, SignalValue]:
         session = self.session
         session._attempt_id += 1
         tick = session.tick + 1
@@ -252,11 +317,11 @@ class TableExecutor:
         attempts: list[dict[str, Any]] = []
         channel_events: list[dict[str, Any]] = []
         slots = table.signal_slots
-        values: list[Signal | None] = [None] * len(slots)
+        values: list[SignalValue | None] = [None] * len(slots)
         available: set[int] = set()
-        for name, value in session.signals.items():
+        for name, sample in session.signals.items():
             slot = slots[name]
-            values[slot] = value
+            values[slot] = sample
             available.add(slot)
 
         try:
@@ -265,45 +330,58 @@ class TableExecutor:
             if inputs.keys() - session.pipeline.input_types.keys():
                 raise ValueError("Inputs do not match pipeline ports")
             dt = table.timing[domain].resolve(dt)
-            for port, value in inputs.items():
+            for port, sample in inputs.items():
+                if port in session._input_routes:
+                    raise ValueError(f"Buffered input {port!r} requires write_input()")
                 slot = slots[f"in.{port}"]
-                values[slot] = validate_value(value, session.pipeline.input_types[port], f"input {port}")
+                values[slot] = validate_value(sample, session.pipeline.input_types[port], f"input {port}")
                 available.add(slot)
 
-            for route, _ in schedule.outgoing:
-                session.channels[route.id].commit()
-            for route, slot in schedule.incoming:
-                value = session.channels[route.id].read()
-                values[slot] = value
-                available.add(slot)
-                channel_events.append(_channel_event("cdc_read", route, value))
-
-            for node, slot, path in schedule.previous_outputs:
-                values[slot] = finite_f32(node.previous, f"{path} previous sample")
             for row in schedule.rows:
                 instruction = table.instructions[row]
+                if isinstance(instruction, CdcInstruction):
+                    route, slot = instruction.route, instruction.slot
+                    channel = session.channels[route.id]
+                    if instruction.kind == "cdc_advance":
+                        channel.commit()
+                    elif instruction.kind == "cdc_read":
+                        sample = channel.read()
+                        values[slot] = sample
+                        available.add(slot)
+                        channel_events.append(_channel_event("cdc_read", route, sample))
+                    else:
+                        pending_sample = values[slot]
+                        channel.write(cast(SignalValue, pending_sample))
+                        channel_events.append(_channel_event("cdc_write", route, pending_sample))
+                    continue
+                if instruction.kind == "delay_read":
+                    (slot,) = instruction.outputs
+                    node = cast(UnitDelay, instruction.node)
+                    values[slot] = finite_f32(node.previous, f"{instruction.path} previous sample")
+                    available.add(slot)
+                    continue
                 self._run_instruction(instruction, values, dt, attempts)
                 available.update(instruction.outputs)
-
-            for route, slot in schedule.outgoing:
-                sample = values[slot]
-                session.channels[route.id].write(cast(Signal, sample))
-                channel_events.append(_channel_event("cdc_write", route, sample))
-            signals = {self.signal_names[slot]: cast(Signal, values[slot]) for slot in available}
+            signals = {self.signal_names[slot]: cast(SignalValue, values[slot]) for slot in available}
             outputs = {port: signals[name] for port, name in table.outputs.items() if name in signals}
             session.tick = tick
             session.signals, session.outputs = signals, outputs
             checkpoint = session.snapshot()
         except Exception as exc:
             session._apply_snapshot(before)
+            failed: dict[str, Any] = next((attempt for attempt in reversed(attempts) if "error" in attempt), {})
             session._emit({**event_context, "kind": "tick_failed", "domain": domain,
-                           "attempts": attempts, "error": str(exc)})
+                           "attempts": attempts, "node": failed.get("node"), "signal": failed.get("signal"),
+                           "error": str(exc)})
             raise
 
         session._history.append(checkpoint)
-        for event in attempts:
-            session._emit({**event_context, "kind": "node_step", **event})
+        if session._history_limit is not None:
+            del session._history[:-session._history_limit]
+        if session._trace_nodes:
+            for event in attempts:
+                session._emit({**event_context, "kind": "node_step", **event})
         for event in channel_events:
             session._emit({**event_context, **event})
         session._emit({**event_context, "kind": "tick_committed", "domain": domain, "outputs": outputs})
-        return {port: value.copy() if isinstance(value, dict) else value for port, value in outputs.items()}
+        return {port: sample.copy() if isinstance(sample, dict) else sample for port, sample in outputs.items()}

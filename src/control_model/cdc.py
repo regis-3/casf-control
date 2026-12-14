@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from copy import deepcopy
 from typing import Any, Generic, TypeVar
 
-from .models.ports import PortType, Signal, initial_value, validate_value
+from .models.ports import PortType, SignalValue, initial_value, validate_value
 from .models.schema import CdcSpec
 
 T = TypeVar("T")
@@ -25,8 +25,8 @@ class Channel(ABC, Generic[T]):
     def __init__(self, validate: Callable[[T], T] | None = None) -> None:
         self._validate = validate
 
-    def _sample(self, value: T) -> T:
-        return deepcopy(value) if self._validate is None else self._validate(value)
+    def _sample(self, sample: T) -> T:
+        return deepcopy(sample) if self._validate is None else self._validate(sample)
 
     def _check_snapshot_type(self, state: Mapping[str, Any]) -> None:
         if state.get("type") != self.kind:
@@ -81,9 +81,9 @@ class PulseChannel(ZohChannel[T]):
         self._initial = deepcopy(self._value)
 
     def read(self) -> T:
-        value = super().read()
+        sample = super().read()
         self._value = self._initial
-        return value
+        return sample
 
 
 class UnitDelayChannel(Channel[T]):
@@ -109,9 +109,9 @@ class UnitDelayChannel(Channel[T]):
 
     def restore(self, state: Mapping[str, Any]) -> None:
         self._check_snapshot_type(state)
-        current = self._sample(state["current"])
-        next_value = self._sample(state["next"])
-        self._current, self._next = current, next_value
+        current_sample = self._sample(state["current"])
+        next_sample = self._sample(state["next"])
+        self._current, self._next = current_sample, next_sample
 
 
 class FifoChannel(Channel[T]):
@@ -148,14 +148,14 @@ class FifoChannel(Channel[T]):
         buffer = state["buffer"]
         if not isinstance(buffer, (list, tuple)) or len(buffer) > capacity:
             raise ValueError("Invalid FIFO snapshot buffer")
-        queue = deque((self._sample(value) for value in buffer), maxlen=capacity)
-        last = self._sample(state["last"])
-        self._queue, self._last = queue, last
+        queue = deque((self._sample(sample) for sample in buffer), maxlen=capacity)
+        last_sample = self._sample(state["last"])
+        self._queue, self._last = queue, last_sample
 
 
-def create_channel(spec: CdcSpec, dtype: PortType, label: str) -> Channel[Signal]:
-    def validate(value: Signal) -> Signal:
-        return validate_value(value, dtype, label)
+def create_channel(spec: CdcSpec, dtype: PortType, label: str) -> Channel[SignalValue]:
+    def validate(sample: SignalValue) -> SignalValue:
+        return validate_value(sample, dtype, label)
 
     init = initial_value(dtype) if spec.init is None else spec.init
     if spec.type == "fifo":

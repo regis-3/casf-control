@@ -1,22 +1,19 @@
-"""Resolve a Pipeline tree to named signals and CDC routes."""
+"""Resolve a Pipeline's ports, links, and inherited domains."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
-from .models.graph import PipelineSignalGraph, ResolvedLink, _Call, _Route
 from .models.ports import PORT_TYPES, PortType, StructType
+from .models.resolved_pipeline import ResolvedLink, ResolvedPipeline, _Call, _Route
 from .models.schema import Link
 from .nodes import Node, Pipeline
 
 
-def build_pipeline_signal_graph(root: Pipeline) -> PipelineSignalGraph:
-    """Resolve named ports and CDC routes in a built Pipeline."""
-    return _PortResolver(root).resolve()
-
-
-resolve_graph = build_pipeline_signal_graph
+def resolve_pipeline(root: Pipeline) -> ResolvedPipeline:
+    """Expand a built Pipeline into typed connections and domain groups."""
+    return _PipelineResolver(root).resolve()
 
 
 def schema_link_id(path: str, index: int) -> str:
@@ -29,16 +26,37 @@ def cdc_channel_id(link_id: str) -> str:
     return f"{link_id}:cdc"
 
 
-def collect_struct_types(model: Pipeline) -> dict[str, StructType]:
+def _assign_link_ids(nodes: dict[str, Node]) -> dict[tuple[str, int], str]:
+    links = {(path, index): link for path, node in nodes.items() if isinstance(node, Pipeline)
+             for index, link in enumerate(node.links)}
+    ids = {key: link.link_id for key, link in links.items() if link.link_id is not None}
+    reserved = set(ids.values())
+    if len(reserved) != len(ids):
+        raise ValueError("Duplicate link ID in pipeline")
+    for key in links:
+        if key in ids:
+            continue
+        base = schema_link_id(*key)
+        link_id = base
+        suffix = 2
+        while link_id in reserved:
+            link_id = f"{base}:{suffix}"
+            suffix += 1
+        ids[key] = link_id
+        reserved.add(link_id)
+    return ids
+
+
+def collect_struct_types(nodes: Iterable[Node]) -> dict[str, StructType]:
     types: dict[str, StructType] = {}
-    for node in model.walk():
+    for node in nodes:
         for dtype in (*node.input_types.values(), *node.output_types.values()):
             if isinstance(dtype, StructType) and types.setdefault(dtype.name, dtype) != dtype:
                 raise ValueError(f"Conflicting definitions of signal type {dtype.name!r}")
     return types
 
 
-class _PortResolver:
+class _PipelineResolver:
     """Resolve one tree using temporary indexes for ports and CDC links."""
 
     def __init__(self, root: Pipeline) -> None:
@@ -47,13 +65,15 @@ class _PortResolver:
         self._resolving: set[tuple[str, str]] = set()
         self._resolved: dict[tuple[str, str], str] = {}
         self._links_by_destination: dict[int, dict[str, tuple[int, Link] | None]] = {}
+        self._link_ids: dict[tuple[str, int], str] = {}
         self.signal_types: dict[str, PortType] = {}
 
-    def resolve(self) -> PipelineSignalGraph:
+    def resolve(self) -> ResolvedPipeline:
         root = self.root
         prefix = f"{root.parent.path}." if root.parent is not None else ""
         nodes = {node.path.removeprefix(prefix): node for node in root.walk()}
-        struct_types = collect_struct_types(root)
+        self._link_ids = _assign_link_ids(nodes)
+        struct_types = collect_struct_types(nodes.values())
         domain_configs: dict[str | None, dict[str, Any]] = {}
         # Keep the first definition in tree order, starting with the root.
         for node in nodes.values():
@@ -61,6 +81,8 @@ class _PortResolver:
                 for name, config in node.domains.items():
                     domain_configs.setdefault(name, config)
         calls: tuple[_Call, ...] = ()
+        calls_by_domain: dict[str | None, list[_Call]] = {}
+        producer_domains: dict[str, str | None] = {}
         outputs: dict[str, str] = {}
         consumers: dict[str, list[_Call]] = {}
         routes: list[_Route] = []
@@ -71,44 +93,48 @@ class _PortResolver:
                 for port in root.input_ports
             })
             calls = tuple(self._collect(nodes))
-            outputs = {port: self._destination(root, root.id, f"out.{port}")
-                       for port in root.output_ports}
             for call in calls:
+                calls_by_domain.setdefault(call.domain, []).append(call)
                 for signal in dict.fromkeys(call.inputs):
                     consumers.setdefault(signal, []).append(call)
-            producer_domains = {signal: call.domain for call in calls for signal in call.outputs}
+                for signal in call.outputs:
+                    producer_domains[signal] = call.domain
+            outputs = {port: self._destination(root, root.id, f"out.{port}")
+                       for port in root.output_ports}
             routes = self._resolve_routes(producer_domains, consumers)
         except ValueError as exc:
             resolution_error = str(exc)
 
-        return PipelineSignalGraph(
+        return ResolvedPipeline(
             root=root,
             nodes=nodes,
-            links=tuple(self._graph_links(nodes, routes)),
+            links=tuple(self._resolved_links(nodes, routes)),
             struct_types=struct_types,
             boundary_cdc=root.boundary_cdc,
             domain_configs=domain_configs,
             signal_types=self.signal_types,
             calls=calls,
+            calls_by_domain={name: tuple(group) for name, group in calls_by_domain.items()},
+            producer_domains=producer_domains,
             consumers=consumers,
             routes=routes,
             outputs=outputs,
             resolution_error=resolution_error,
         )
 
-    def _graph_links(self, nodes: dict[str, Node], routes: list[_Route]) -> Iterator[ResolvedLink]:
-        routes_by_channel = {route.channel_id: route for route in routes}
+    def _resolved_links(self, nodes: dict[str, Node], routes: list[_Route]) -> Iterator[ResolvedLink]:
+        routes_by_link = {route.link_id: route for route in routes}
         for path, node in nodes.items():
             if not isinstance(node, Pipeline):
                 continue
             for index, link in enumerate(node.links):
-                link_id = schema_link_id(path, index)
+                link_id = self._link_ids[path, index]
                 destination = self._resolved.get((path, link.destination))
                 source = destination
                 channel_id = None
                 if link.cdc is not None:
                     channel_id = cdc_channel_id(link_id)
-                    route = routes_by_channel.get(channel_id)
+                    route = routes_by_link.get(link_id)
                     source = route.source if route is not None else None
                 yield ResolvedLink(
                     id=link_id,
@@ -118,6 +144,7 @@ class _PortResolver:
                     channel_id=channel_id,
                     source_signal=source,
                     destination_signal=destination,
+                    boundary=link.boundary,
                 )
 
     def _resolve_routes(self, producers: dict[str, str | None],
@@ -125,23 +152,30 @@ class _PortResolver:
         links: list[tuple[str, str, str, Link, str]] = []
         domains = producers.copy()
         while self._pending:
-            route_id, (model, prefix, link, channel_id) = self._pending.popitem()
+            route_id, (model, prefix, link, link_id) = self._pending.popitem()
             source = self._source(model, prefix, link.source)
             consumers = {call.domain for call in consumers_by_signal.get(route_id, [])}
             if len(consumers) != 1:
                 raise ValueError(f"CDC link {route_id} must feed one execution domain")
             domains[route_id] = consumers.pop()
-            links.append((route_id, source, prefix, link, channel_id))
+            links.append((route_id, source, prefix, link, link_id))
 
         routes: list[_Route] = []
-        for route_id, source, prefix, link, channel_id in links:
-            if source not in domains:
-                raise ValueError(f"CDC source {source} needs a producer node or channel")
+        for route_id, source, prefix, link, link_id in links:
             config = link.cdc
             assert config is not None
+            consumer = domains[route_id]
+            if source not in domains:
+                if not source.startswith("in.") or link.boundary != "model":
+                    raise ValueError(f"CDC source {source} needs a producer node or channel")
+                if config.type == "unit_delay":
+                    raise ValueError(f"CDC {route_id}: unit_delay requires a producer tick")
+                if isinstance(config.domain, str) and config.domain != consumer:
+                    raise ValueError(f"CDC {route_id}: buffered input must use consumer domain {consumer!r}")
             routes.append(_Route(
-                id=route_id, channel_id=channel_id, source=source, destination=route_id, config=config,
-                producer=domains[source], consumer=domains[route_id],
+                id=route_id, link_id=link_id, channel_id=cdc_channel_id(link_id),
+                source=source, destination=route_id, config=config,
+                producer=domains.get(source), consumer=consumer,
                 source_endpoint=f"{prefix}.{link.source}", destination_endpoint=f"{prefix}.{link.destination}",
             ))
         return sorted(routes, key=lambda route: route.id)
@@ -187,11 +221,14 @@ class _PortResolver:
             if source_type != destination_type:
                 raise ValueError(f"Port type mismatch in {prefix}: {link.source} ({source_type}) "
                                  f"-> {endpoint} ({destination_type})")
-            if link.cdc is not None:
-                link_id = schema_link_id(prefix, index)
+            external_policy = (model is self.root and link.boundary == "model"
+                               and link.source.startswith("in.")
+                               and link.cdc is not None and link.cdc.domain is None)
+            if link.cdc is not None and not external_policy:
+                link_id = self._link_ids[prefix, index]
                 signal = f"cdc:{link_id}"
                 self.signal_types[signal] = destination_type
-                self._pending[signal] = (model, prefix, link, cdc_channel_id(link_id))
+                self._pending[signal] = (model, prefix, link, link_id)
             else:
                 signal = self._source(model, prefix, link.source)
             self._resolved[marker] = signal

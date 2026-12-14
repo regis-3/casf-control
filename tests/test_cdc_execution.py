@@ -2,8 +2,8 @@ import json
 import unittest
 
 from control_model import (Adder, CdcSpec, ExecutionSession, Gain, Integrator, Node,
-                           NodeSpec, Pipeline, StructType, TableExecutor, build_pipeline,
-                           deserialize_model, expanded_graph, serialize_model)
+                           NodeSpec, Pipeline, StructType, build_pipeline,
+                           deserialize_model, expanded_graph, serialize_model, slice_unit)
 from control_model.cdc import FifoChannel
 
 
@@ -55,30 +55,29 @@ class CdcExecutionTests(unittest.TestCase):
         self.assertEqual(serialize_model(restored), definition)
         self.assertEqual(expanded_graph(restored)["types"], {sample_type.name: dict(sample_type.fields)})
         session = ExecutionSession(restored)
-        table = TableExecutor(session)
-        self.assertEqual(table.step({}, 0.04, domain="slow")["measured"], initial)
+        self.assertEqual(session.step({}, 0.04, domain="slow")["measured"], initial)
 
         sample = {"temperature": 24.0, "valid": True}
-        table.step({"sample": sample}, 0.02, domain="fast")
+        session.step({"sample": sample}, 0.02, domain="fast")
         sample["temperature"] = 0.0
         checkpoint = json.loads(json.dumps(session.snapshot()))
-        result = table.step({}, 0.04, domain="slow")["measured"]
+        result = session.step({}, 0.04, domain="slow")["measured"]
         self.assertEqual(result, {"temperature": 24.0, "valid": True})
         result["valid"] = False
-        self.assertIs(table.read_signal("thermal.sensor.sample.valid"), True)
-        self.assertEqual(table.read_signal("thermal.sensor.sample.temperature"), 24.0)
+        self.assertIs(session.read_signal("thermal.sensor.sample.valid"), True)
+        self.assertEqual(session.read_signal("thermal.sensor.sample.temperature"), 24.0)
         publication = next(event for event in reversed(session.events) if event["kind"] == "cdc_read")
         self.assertEqual(publication["value"], {"temperature": 24.0, "valid": True})
 
-        table.step({"sample": {"temperature": 25.0, "valid": False}}, 0.02, domain="fast")
+        session.step({"sample": {"temperature": 25.0, "valid": False}}, 0.02, domain="fast")
         session.restore(checkpoint)
-        self.assertEqual(table.step({}, 0.04, domain="slow")["measured"], publication["value"])
+        self.assertEqual(session.step({}, 0.04, domain="slow")["measured"], publication["value"])
         previous = session.snapshot()
         with self.assertRaisesRegex(ValueError, r"input sample\.valid.*bool"):
-            table.step({"sample": {"temperature": 26.0, "valid": 1}}, 0.02, domain="fast")
+            session.step({"sample": {"temperature": 26.0, "valid": 1}}, 0.02, domain="fast")
         self.assertEqual(session.snapshot(), previous)
 
-        receiver = build_pipeline(spec, resolve_type=lookup, target_unit="receiver")
+        receiver = slice_unit(model, "receiver")
         received = deserialize_model(serialize_model(receiver), resolve_type=lookup)
         self.assertEqual(received.boundary_cdc, receiver.boundary_cdc)
         self.assertEqual(received.boundary_cdc[0].dtype, sample_type)
@@ -104,17 +103,16 @@ class CdcExecutionTests(unittest.TestCase):
             model.expose(port, f"consumer.{port}")
 
         session = ExecutionSession(model)
-        table = TableExecutor(session)
-        self.assertIs(table.step({}, 0.02, domain="slow")["enabled"], True)
+        self.assertIs(session.step({}, 0.02, domain="slow")["enabled"], True)
         sample = {"enabled": False, "count": 2**32 - 1, "reading": 1e100}
-        table.step(sample, 0.01, domain="fast")
+        session.step(sample, 0.01, domain="fast")
         saved = json.loads(json.dumps(session.snapshot()))
-        result = table.step({}, 0.02, domain="slow")
+        result = session.step({}, 0.02, domain="slow")
         self.assertIs(result["enabled"], False)
         self.assertIs(type(result["count"]), int)
         self.assertEqual(result, sample)
         session.restore(saved)
-        self.assertEqual(table.step({}, 0.02, domain="slow"), sample)
+        self.assertEqual(session.step({}, 0.02, domain="slow"), sample)
         session.rewind(1)
         self.assertEqual(session.snapshot(), saved)
         invalid = session.snapshot()
@@ -125,7 +123,7 @@ class CdcExecutionTests(unittest.TestCase):
             session.restore(invalid)
         self.assertEqual(session.snapshot(), saved)
         with self.assertRaisesRegex(ValueError, "u32"):
-            table.step({**sample, "count": True}, 0.01, domain="fast")
+            session.step({**sample, "count": True}, 0.01, domain="fast")
 
     def test_fifo_snapshots_copy_structured_python_samples(self):
         channel = FifoChannel({"values": []}, capacity=2)
@@ -156,38 +154,36 @@ class CdcExecutionTests(unittest.TestCase):
         for mode, (first, after_writes, next_read) in expected.items():
             with self.subTest(mode=mode):
                 session = ExecutionSession(crossing(mode))
-                table = TableExecutor(session)
-                self.assertEqual(table.step({}, 0.02, domain="slow")["y"], -5.0)
-                table.step({"x": 1.0}, 0.01, domain="fast")
-                self.assertEqual(table.step({}, 0.02, domain="slow")["y"], first)
-                table.step({"x": 2.0}, 0.01, domain="fast")
-                table.step({"x": 3.0}, 0.01, domain="fast")
+                self.assertEqual(session.step({}, 0.02, domain="slow")["y"], -5.0)
+                session.step({"x": 1.0}, 0.01, domain="fast")
+                self.assertEqual(session.step({}, 0.02, domain="slow")["y"], first)
+                session.step({"x": 2.0}, 0.01, domain="fast")
+                session.step({"x": 3.0}, 0.01, domain="fast")
                 saved = session.snapshot()
                 json.dumps(saved)
-                self.assertEqual(table.step({}, 0.02, domain="slow")["y"], after_writes)
-                self.assertEqual(table.step({}, 0.02, domain="slow")["y"], next_read)
+                self.assertEqual(session.step({}, 0.02, domain="slow")["y"], after_writes)
+                self.assertEqual(session.step({}, 0.02, domain="slow")["y"], next_read)
                 session.restore(saved)
-                self.assertEqual(table.step({}, 0.02, domain="slow")["y"], after_writes)
-                self.assertEqual(table.step({}, 0.02, domain="slow")["y"], next_read)
+                self.assertEqual(session.step({}, 0.02, domain="slow")["y"], after_writes)
+                self.assertEqual(session.step({}, 0.02, domain="slow")["y"], next_read)
 
     def test_fifo_overflow_rewind_and_failure_restore_queue(self):
         session = ExecutionSession(crossing("fifo"))
-        table = TableExecutor(session)
         for value in (1.0, 2.0, 3.0):
-            table.step({"x": value}, 0.01, domain="fast")
+            session.step({"x": value}, 0.01, domain="fast")
         checkpoint = session.snapshot()
         channel = next(iter(checkpoint["channels"].values()))
         self.assertEqual(channel["buffer"], [2.0, 3.0])
-        self.assertEqual(table.step({}, 0.02, domain="slow")["y"], 2.0)
+        self.assertEqual(session.step({}, 0.02, domain="slow")["y"], 2.0)
         session.rewind(1)
         self.assertEqual(session.snapshot(), checkpoint)
         session.pipeline.children["consumer"].k = 2e38
         with self.assertRaisesRegex(ValueError, "finite f32"):
-            table.step({}, 0.02, domain="slow")
+            session.step({}, 0.02, domain="slow")
         self.assertEqual(session.snapshot(), checkpoint)
         session.pipeline.children["consumer"].k = 1.0
-        self.assertEqual(table.step({}, 0.02, domain="slow")["y"], 2.0)
-        self.assertEqual(table.step({}, 0.02, domain="slow")["y"], 3.0)
+        self.assertEqual(session.step({}, 0.02, domain="slow")["y"], 2.0)
+        self.assertEqual(session.step({}, 0.02, domain="slow")["y"], 3.0)
 
     def test_same_domain_feedback_uses_channel_state(self):
         model = Pipeline("loop", inputs=("x",), outputs=("y",))
@@ -197,11 +193,10 @@ class CdcExecutionTests(unittest.TestCase):
         model.connect("i.out", "sum.in2", cdc={"type": "unit_delay", "init": 0.0})
         model.expose("y", "i.out")
         session = ExecutionSession(model)
-        table = TableExecutor(session)
-        self.assertEqual(table.step({"x": 1.0}, 1.0)["y"], 1.0)
-        self.assertEqual(table.step({"x": 1.0}, 1.0)["y"], 3.0)
+        self.assertEqual(session.step({"x": 1.0}, 1.0)["y"], 1.0)
+        self.assertEqual(session.step({"x": 1.0}, 1.0)["y"], 3.0)
         session.rewind(1)
-        self.assertEqual(table.step({"x": 1.0}, 1.0)["y"], 3.0)
+        self.assertEqual(session.step({"x": 1.0}, 1.0)["y"], 3.0)
 
     def test_nested_model_round_trip_keeps_channel_on_parent_link(self):
         root = Pipeline("root", inputs=("x",), outputs=("y",))
@@ -220,9 +215,8 @@ class CdcExecutionTests(unittest.TestCase):
         root.expose("y", "consumer.y")
         restored = deserialize_model(serialize_model(root), resolve_type={"Gain": Gain}.get)
         session = ExecutionSession(restored)
-        table = TableExecutor(session)
-        table.step({"x": 4.0}, 0.01, domain="fast")
-        self.assertEqual(table.step({}, 0.02, domain="slow")["y"], 8.0)
+        session.step({"x": 4.0}, 0.01, domain="fast")
+        self.assertEqual(session.step({}, 0.02, domain="slow")["y"], 8.0)
         self.assertEqual(len(session.snapshot()["channels"]), 1)
 
 

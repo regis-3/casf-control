@@ -3,7 +3,6 @@
  * The public entry points use the shared C session to run one domain.
  */
 #include "{{ symbol }}_pipeline.h"
-#include "runtime/cs_nodes.h"
 
 {% macro array(type, name, items, zero='0') -%}
 static const {{ type }} {{ name }}[] = {
@@ -18,14 +17,14 @@ static const {{ type }} {{ name }}[] = {
 .{{ prefix }}_offset = {{ group.offset }}u, .{{ prefix }}_count = {{ group.count }}u
 {%- endmacro %}
 
-static float pool[{{ [1, layout.signal_names | length] | max }}];
-static float pending_pool[{{ [1, layout.signal_names | length] | max }}];
+static CsValue pool[{{ [1, layout.signal_names | length] | max }}];
+static CsValue pending_pool[{{ [1, layout.signal_names | length] | max }}];
 {% for row in layout.rows %}
 static {{ row.node.type.struct }} {{ row.node.name }} = {
 {% if row.node.type.struct == 'CsNode' %}
-    .id = {{ row.id | c_string }}, .type = &{{ row.node.type.descriptor }},
+    .type = &{{ row.node.type.descriptor }},
 {% else %}
-    .node = {.id = {{ row.id | c_string }}, .type = &{{ row.node.type.descriptor }}},
+    .node = {.type = &{{ row.node.type.descriptor }}},
 {% endif %}
 }; /* {{ row.path | c_comment }} */
 {% endfor %}
@@ -40,10 +39,16 @@ static {{ row.node.type.struct }} {{ row.node.name }} = {
     }
 {%- endcall %}
 
+{% call(row) array('CsTickRow', 'tick_rows', layout.tick_rows, '{0}') %}
+{.kind = {{ row.kind }}, .index = {{ row.index }}u}
+{%- endcall %}
+
 {% call(domain) array('CsDomainDesc', 'domains', layout.domains, '{0}') %}
 {
         .name = {{ domain.name | c_string }},
         {{ span('row', domain.rows) }},
+        .tick_rows = &tick_rows[{{ domain.tick_rows.offset }}u],
+        .tick_row_count = {{ domain.tick_rows.count }}u,
         .default_dt = {{ (domain.default_dt or 0.0) | c_float }},
         .min_dt = {{ domain.min_dt | c_float }},
         .max_dt = {{ domain.max_dt | c_float }},
@@ -53,15 +58,15 @@ static {{ row.node.type.struct }} {{ row.node.name }} = {
 
 {% call(channel) array('CsCdcDesc', 'channels', layout.channels, '{0}') %}
 {
-        /* {{ channel.path | c_comment }} */
+        .link_id = {{ channel.link_id | c_string }},
         .mode = {{ channel.mode }},
         .src_slot = {{ channel.src_slot }}u,
         .dst_slot = {{ channel.dst_slot }}u,
-        .producer_domain = {{ channel.producer_domain }}u,
-        .consumer_domain = {{ channel.consumer_domain }}u,
+        .from_domain = {{ channel.from_domain }}u,
+        .to_domain = {{ channel.to_domain }}u,
         .fifo_offset = {{ channel.fifo_offset }}u,
         .fifo_capacity = {{ channel.fifo_capacity }}u,
-        .init = {{ channel.init | c_float }},
+        .init = {{ channel.init | c_value }},
     }
 {%- endcall %}
 
@@ -89,9 +94,12 @@ static const char *const signal_names[] = {
 {% endfor %}
 };
 
+{% call(kind) array('CsValueType', 'slot_types', layout.slot_types) %}{{ kind }}{% endcall %}
+
 static const CsExecutionPlan plan = {
     .rows = instructions,
     .signal_names = signal_names,
+    .slot_types = slot_types,
     .row_count = {{ layout.rows | length }}u,
     .domain_rows = domain_rows,
     .domains = domains,
@@ -109,7 +117,7 @@ static const CsExecutionPlan plan = {
 
 static CsCdcState cdc_state[{{ [1, layout.channels | length] | max }}];
 static CsCdcState pending_channels[{{ [1, layout.channels | length] | max }}];
-static float fifo[{{ [1, layout.fifo_size] | max }}];
+static CsValue fifo[{{ [1, layout.fifo_size] | max }}];
 
 static CsExecutionSession runtime = {
     .plan = &plan,
@@ -123,6 +131,7 @@ static CsExecutionSession runtime = {
         .fifo = fifo,
         .fifo_size = {{ layout.fifo_size }}u,
         .pool = pool,
+        .slot_types = slot_types,
         .pool_size = {{ layout.signal_names | length }}u,
         .domain_count = {{ layout.domains | length }}u,
     },
@@ -153,4 +162,12 @@ CsTickFault {{ symbol }}_last_fault(void) {
 
 bool {{ symbol }}_read_signal(const char *name, float *value) {
     return cs_execution_session_read_signal(&runtime, name, value);
+}
+
+bool {{ symbol }}_read_value(const char *name, CsValue *value) {
+    return cs_execution_session_read_value(&runtime, name, value);
+}
+
+bool {{ symbol }}_write_input(uint32_t slot, CsValue value) {
+    return cs_execution_session_set_input(&runtime, slot, value);
 }

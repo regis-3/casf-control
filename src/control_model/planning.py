@@ -4,66 +4,59 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import replace
 
-from .graph import build_pipeline_signal_graph
-from .models.execution import DomainTiming, ExecutionTable, Instruction, TickDag, TickDependencies, _DomainStep
-from .models.graph import PipelineSignalGraph, _Call, _Route
+from .models.execution import (
+    CdcInstruction, DomainTiming, ExecutionTable, Instruction, TickDag, TickDependencies, _DomainStep,
+)
+from .models.resolved_pipeline import ResolvedPipeline, _Call, _Route
 from .nodes import Pipeline
 from .operators import UnitDelay
+from .resolver import resolve_pipeline
 
 
-def build_tick_dag(root: Pipeline | PipelineSignalGraph) -> TickDag:
+def build_tick_dag(root: Pipeline | ResolvedPipeline) -> TickDag:
     """Classify input dependencies and order each domain's current-tick calls."""
-    graph = build_pipeline_signal_graph(root) if isinstance(root, Pipeline) else root
-    if graph.resolution_error is not None:
-        raise ValueError(graph.resolution_error)
-    root = graph.root
-    calls = graph.calls
-    routes = graph.routes
-    producer_domains = {signal: call.domain for call in calls for signal in call.outputs}
+    resolved = resolve_pipeline(root) if isinstance(root, Pipeline) else root
+    if resolved.resolution_error is not None:
+        raise ValueError(resolved.resolution_error)
+    root = resolved.root
+    calls = resolved.calls
     delay_nodes = {call.path: call.node for call in calls if isinstance(call.node, UnitDelay)}
-    tick_dependencies = _tick_dependencies(calls, producer_domains, routes, delay_nodes)
+    tick_dependencies = _tick_dependencies(calls, resolved.producer_domains, resolved.routes, delay_nodes)
     calls = _order_calls(calls, tick_dependencies, delay_nodes)
-    active_domains = dict.fromkeys(call.domain for call in calls)
-    domains = tuple(name for name in dict.fromkeys((*root.domains, *active_domains))
-                    if name in active_domains)
+    domains = tuple(dict.fromkeys((
+        *(name for name in root.domains if name in resolved.calls_by_domain),
+        *(call.domain for call in calls),
+    )))
     timing = {
-        name: DomainTiming.from_config(graph.domain_configs.get(name, {}), name)
+        name: DomainTiming.from_config(resolved.domain_configs.get(name, {}), name)
         for name in dict.fromkeys((*root.domains, *(domains or (None,))))
     }
-    return TickDag(graph, calls, tick_dependencies, delay_nodes, domains, timing)
+    return TickDag(resolved, calls, tick_dependencies, delay_nodes, domains, timing)
 
 
-def compile_pipeline(root: Pipeline | PipelineSignalGraph | TickDag) -> ExecutionTable:
+def compile_pipeline(root: Pipeline | ResolvedPipeline | TickDag) -> ExecutionTable:
     """Bind a tick DAG to numbered signal slots and domain schedules."""
     dag = root if isinstance(root, TickDag) else build_tick_dag(root)
-    graph = dag.graph
+    resolved = dag.resolved_pipeline
     calls = dag.calls
-    routes = graph.routes
+    routes = resolved.routes
     names = tuple(dict.fromkeys((
-        *(f"in.{port}" for port in graph.root.input_ports),
+        *(f"in.{port}" for port in resolved.root.input_ports),
         *(name for call in calls for name in (*call.inputs, *call.outputs)),
         *(route.source for route in routes),
-        *graph.outputs.values(),
+        *resolved.outputs.values(),
     )))
     signal_slots = {name: slot for slot, name in enumerate(names)}
-    instructions = tuple(
-        Instruction(call.path, call.node,
-                    tuple(signal_slots[name] for name in call.inputs),
-                    tuple(signal_slots[name] for name in call.outputs), call.domain)
-        for call in calls
-    )
+    instructions, domain_steps = _bind_domain_steps(dag, signal_slots)
     return ExecutionTable(
         dag=dag,
         names=names,
         signal_slots=signal_slots,
         instructions=instructions,
-        domain_steps=_bind_domain_steps(dag.domains, instructions, routes, signal_slots, dag.delay_nodes),
+        domain_steps=domain_steps,
     )
-
-
-# Keep the original constructor spelling for callers migrating to compile_pipeline.
-ExecutionPlan = compile_pipeline
 
 
 def _tick_dependencies(
@@ -124,32 +117,35 @@ def _order_calls(calls: tuple[_Call, ...], dependencies: Mapping[str, TickDepend
     return (*ordered, *delays)
 
 
-def _bind_domain_steps(domains: tuple[str | None, ...], instructions: tuple[Instruction, ...],
-                       routes: list[_Route], signal_slots: Mapping[str, int],
-                       delay_nodes: Mapping[str, UnitDelay]) -> dict[str | None, _DomainStep]:
-    incoming: dict[str | None, list[tuple[_Route, int]]] = defaultdict(list)
-    outgoing: dict[str | None, list[tuple[_Route, int]]] = defaultdict(list)
-    rows_by_domain: dict[str | None, list[int]] = defaultdict(list)
-    previous_outputs: dict[str | None, list[tuple[UnitDelay, int, str]]] = defaultdict(list)
+def _bind_domain_steps(dag: TickDag, signal_slots: Mapping[str, int]) -> tuple[
+    tuple[Instruction | CdcInstruction, ...], dict[str | None, _DomainStep],
+]:
+    advances: dict[str | None, list[CdcInstruction]] = defaultdict(list)
+    reads: dict[str | None, list[CdcInstruction]] = defaultdict(list)
+    writes: dict[str | None, list[CdcInstruction]] = defaultdict(list)
+    for route in dag.resolved_pipeline.routes:
+        reads[route.consumer].append(CdcInstruction("cdc_read", route, signal_slots[route.destination]))
+        if route.input_port is None:
+            slot = signal_slots[route.source]
+            if route.config.type == "unit_delay":
+                advances[route.producer].append(CdcInstruction("cdc_advance", route, slot))
+            writes[route.producer].append(CdcInstruction("cdc_write", route, slot))
 
-    for row, instruction in enumerate(instructions):
-        domain = instruction.domain
-        rows_by_domain[domain].append(row)
-        delay = delay_nodes.get(instruction.path)
-        if delay is not None:
-            (slot,) = instruction.outputs
-            previous_outputs[domain].append((delay, slot, instruction.path))
+    delay_reads: dict[str | None, list[Instruction]] = defaultdict(list)
+    calls: dict[str | None, list[Instruction]] = defaultdict(list)
+    for call in dag.calls:
+        instruction = Instruction(call.path, call.node,
+                                  tuple(signal_slots[name] for name in call.inputs),
+                                  tuple(signal_slots[name] for name in call.outputs), call.domain)
+        if call.path in dag.delay_nodes:
+            delay_reads[call.domain].append(replace(instruction, inputs=(), kind="delay_read"))
+            instruction = replace(instruction, kind="delay_store")
+        calls[call.domain].append(instruction)
 
-    for route in routes:
-        incoming[route.consumer].append((route, signal_slots[route.destination]))
-        outgoing[route.producer].append((route, signal_slots[route.source]))
-
-    return {
-        domain: _DomainStep(
-            incoming=tuple(incoming[domain]),
-            previous_outputs=tuple(previous_outputs[domain]),
-            rows=tuple(rows_by_domain[domain]),
-            outgoing=tuple(outgoing[domain]),
-        )
-        for domain in domains or (None,)
-    }
+    table: list[Instruction | CdcInstruction] = []
+    schedules = {}
+    for domain in dag.domains or (None,):
+        start = len(table)
+        table.extend((*advances[domain], *reads[domain], *delay_reads[domain], *calls[domain], *writes[domain]))
+        schedules[domain] = _DomainStep(tuple(range(start, len(table))))
+    return tuple(table), schedules

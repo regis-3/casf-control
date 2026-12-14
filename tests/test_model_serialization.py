@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from control_model import (Clamp, ExecutionSession, Gain, Integrator,
-                           PID, Pipeline, Subtractor, TableExecutor, UnitDelay, deserialize_model,
+                           PID, Pipeline, Subtractor, UnitDelay, deserialize_model,
                            expanded_graph, load_pipeline, save_model, serialize_model)
 
 
@@ -17,16 +17,16 @@ class ModelSerializationTests(unittest.TestCase):
         model = Pipeline("relay", inputs={"enabled": "bool"}, outputs={"enabled": "bool"})
         model.expose("enabled", "in.enabled")
         restored = deserialize_model(serialize_model(model), resolve_type=TYPES.get)
-        runner = TableExecutor(ExecutionSession(restored))
-        self.assertIs(runner.step({"enabled": True}, 0.0)["enabled"], True)
+        session = ExecutionSession(restored)
+        self.assertIs(session.step({"enabled": True}, 0.0)["enabled"], True)
         with self.assertRaisesRegex(ValueError, "bool"):
-            runner.step({"enabled": 1}, 0.0)
+            session.step({"enabled": 1}, 0.0)
 
     def test_model_round_trip_is_independent_of_runtime_snapshot(self):
         model = load_pipeline(CONFIG / "examples/energy/energy_meter.json", resolve_type=TYPES.get)
         encoded = serialize_model(model)
         session = ExecutionSession(model)
-        TableExecutor(session).step({"power_w": 100.0}, 0.1)
+        session.step({"power_w": 100.0}, 0.1)
         self.assertEqual(serialize_model(model), encoded)
         self.assertEqual(session.snapshot()["nodes"]["accumulate"], 10.0)
 
@@ -35,7 +35,7 @@ class ModelSerializationTests(unittest.TestCase):
         self.assertEqual(restored.children["accumulate"].value, 0.0)
         self.assertEqual(serialize_model(restored), encoded)
         self.assertAlmostEqual(
-            TableExecutor(ExecutionSession(restored)).step({"power_w": 100.0}, 0.1)["energy_kj"],
+            ExecutionSession(restored).step({"power_w": 100.0}, 0.1)["energy_kj"],
             0.01,
         )
 

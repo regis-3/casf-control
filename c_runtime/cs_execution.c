@@ -1,23 +1,31 @@
 /* Execute one domain from a scalar instruction table.
- * Stage inputs and CDC reads, expose previous delay outputs, and evaluate
- * the selected rows. Commit node state, CDC writes, and outputs on success.
+ * The executor publishes node state, CDC writes, and outputs on success.
  */
 
-#include "cs_pipeline.h"
+#include "cs_execution.h"
 
 #include <math.h>
 #include <string.h>
 
-#include "cs_time.h"
+static bool cs_resolve_dt(float dt, float minimum, float maximum, float *resolved) {
+    if (!isfinite(dt) || dt < 0.0f) return false;
+    *resolved = fmaxf(minimum, fminf(maximum, dt));
+    return true;
+}
 
 static bool within(uint32_t offset, uint32_t count, uint32_t total) {
     return offset <= total && count <= total - offset;
 }
 
+static CsValue zero_value(CsValueType type) {
+    return (CsValue){.type = type};
+}
+
 static void zero_outputs(CsExecutionSession *pipeline) {
     const CsExecutionPlan *p = pipeline->plan;
     for (uint32_t i = 0; i < p->output_count; ++i) {
-        pipeline->pool[p->output_slots[i]] = 0.0f;
+        const uint32_t slot = p->output_slots[i];
+        pipeline->pool[slot] = zero_value(p->slot_types[slot]);
     }
 }
 
@@ -28,10 +36,89 @@ static bool slot_in_list(uint32_t slot, const uint32_t *list, uint32_t count) {
     return false;
 }
 
+static bool buffered_input(const CsCdcDesc *channel, uint32_t slot) {
+    return channel->from_domain == CS_EXTERNAL_DOMAIN && channel->src_slot == slot;
+}
+
 static void initialize_values(const CsFloatField *fields, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) {
         *fields[i].value = fields[i].initial;
     }
+}
+
+typedef enum {
+    ADVANCE_CHANNELS, READ_CHANNELS, READ_DELAYS, RUN_NODES, WRITE_CHANNELS, END_TICK
+} TickPhase;
+
+typedef struct {
+    TickPhase phase;
+    uint32_t index;
+} TickCursor;
+
+/* .csn carries node rows and channel bindings. Expand those into the same
+ * operations as the explicit generated table, without extra caller storage. */
+static bool next_bound_row(const CsExecutionSession *session, uint32_t domain,
+                           TickCursor *cursor, CsTickRow *row) {
+    const CsExecutionPlan *plan = session->plan;
+    const CsDomainDesc *clock = &plan->domains[domain];
+    while (cursor->phase != END_TICK) {
+        if (cursor->phase == READ_DELAYS || cursor->phase == RUN_NODES) {
+            while (cursor->index < clock->row_count) {
+                const uint32_t index = plan->domain_rows[clock->row_offset + cursor->index++];
+                const bool delay = plan->rows[index].node->type->previous_output != NULL;
+                if (cursor->phase == READ_DELAYS) {
+                    if (!delay) continue;
+                    *row = (CsTickRow){CS_TICK_ROW_DELAY_READ, index};
+                } else {
+                    *row = (CsTickRow){delay ? CS_TICK_ROW_DELAY_STORE : CS_TICK_ROW_NODE, index};
+                }
+                return true;
+            }
+        } else {
+            while (cursor->index < session->cdc.channel_count) {
+                const uint32_t index = cursor->index++;
+                const CsCdcDesc *channel = &session->cdc.descs[index];
+                if (cursor->phase == ADVANCE_CHANNELS && channel->from_domain == domain &&
+                    channel->mode == CS_CDC_UNIT_DELAY) {
+                    *row = (CsTickRow){CS_TICK_ROW_CDC_ADVANCE, index};
+                    return true;
+                }
+                if (cursor->phase == READ_CHANNELS && channel->to_domain == domain) {
+                    *row = (CsTickRow){CS_TICK_ROW_CDC_READ, index};
+                    return true;
+                }
+                if (cursor->phase == WRITE_CHANNELS && channel->from_domain == domain) {
+                    *row = (CsTickRow){CS_TICK_ROW_CDC_WRITE, index};
+                    return true;
+                }
+            }
+        }
+        ++cursor->phase;
+        cursor->index = 0;
+    }
+    return false;
+}
+
+static bool next_tick_row(const CsExecutionSession *session, uint32_t domain,
+                          TickCursor *cursor, CsTickRow *row) {
+    const CsDomainDesc *clock = &session->plan->domains[domain];
+    if (!clock->tick_rows) return next_bound_row(session, domain, cursor, row);
+    if (cursor->index >= clock->tick_row_count) return false;
+    *row = clock->tick_rows[cursor->index++];
+    return true;
+}
+
+static bool valid_tick_rows(const CsExecutionSession *session, uint32_t domain) {
+    const CsDomainDesc *clock = &session->plan->domains[domain];
+    if (!clock->tick_rows) return clock->tick_row_count == 0;
+    TickCursor cursor = {0};
+    CsTickRow expected;
+    for (uint32_t i = 0; i < clock->tick_row_count; ++i) {
+        const CsTickRow *row = &clock->tick_rows[i];
+        if (!next_bound_row(session, domain, &cursor, &expected) ||
+            row->kind != expected.kind || row->index != expected.index) return false;
+    }
+    return !next_bound_row(session, domain, &cursor, &expected);
 }
 
 bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
@@ -49,6 +136,7 @@ bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
         (p->node_state_count != 0 && p->node_initial_state == 0) ||
         (p->input_count != 0 && p->input_slots == 0) ||
         (p->output_count != 0 && p->output_slots == 0) ||
+        (p->pool_size != 0 && !p->slot_types) || pipeline->cdc.slot_types != p->slot_types ||
         (pipeline->cdc.pool != pipeline->pool || pipeline->cdc.pool_size != p->pool_size ||
          pipeline->cdc.domain_count != p->domain_count) || !cs_cdc_validate(&pipeline->cdc)) {
         return false;
@@ -69,14 +157,23 @@ bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
     for (uint32_t i = 0; i < p->output_count; ++i) {
         if (p->output_slots[i] >= p->pool_size) return false;
     }
+    for (uint32_t i = 0; i < pipeline->cdc.channel_count; ++i) {
+        const CsCdcDesc *channel = &pipeline->cdc.descs[i];
+        if (channel->from_domain == CS_EXTERNAL_DOMAIN &&
+            !slot_in_list(channel->src_slot, p->input_slots, p->input_count)) return false;
+    }
+    for (uint32_t i = 0; i < p->pool_size; ++i) {
+        if (p->slot_types[i] != CS_VALUE_F32 && p->slot_types[i] != CS_VALUE_TEMPERATURE) return false;
+    }
     for (uint32_t i = 0; i < p->row_count; ++i) {
         const CsInstruction *r = &p->rows[i];
         if (!r->node || !r->node->type || r->output >= p->pool_size) return false;
         const CsNodeType *type = r->node->type;
-        if (!type->step && !type->step_binary) return false;
-        if (r->input_count != (type->step_binary ? 2u : 1u)) return false;
+        if (!type->step || r->input_count < 1 || r->input_count > 2 ||
+            r->input_count != type->input_count) return false;
+        if (p->slot_types[r->output] != type->sample_type) return false;
         for (uint32_t j = 0; j < r->input_count; ++j) {
-            if (r->inputs[j] >= p->pool_size) return false;
+            if (r->inputs[j] >= p->pool_size || p->slot_types[r->inputs[j]] != type->sample_type) return false;
         }
     }
     for (uint32_t i = 0; i < p->domain_count; ++i) {
@@ -90,6 +187,7 @@ bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
         for (uint32_t j = 0; j < d->row_count; ++j) {
             if (p->domain_rows[d->row_offset + j] >= p->row_count) return false;
         }
+        if (!valid_tick_rows(pipeline, i)) return false;
     }
     return true;
 }
@@ -97,7 +195,7 @@ bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
 static bool reset_state(CsExecutionSession *pipeline) {
     const CsExecutionPlan *p = pipeline->plan;
     if (!cs_cdc_reset(&pipeline->cdc)) return false;
-    for (uint32_t i = 0; i < p->pool_size; ++i) pipeline->pool[i] = NAN;
+    for (uint32_t i = 0; i < p->pool_size; ++i) pipeline->pool[i] = (CsValue){0};
     initialize_values(p->node_initial_state, p->node_state_count);
     pipeline->tick = 0;
     pipeline->fault = (CsTickFault){0};
@@ -127,34 +225,59 @@ static bool fail(CsExecutionSession *session, CsTickStatus status, const char *n
 }
 
 static bool evaluate(CsExecutionSession *session, const CsInstruction *instruction, float dt) {
-    float *pool = session->pending_pool;
-    const float left = pool[instruction->inputs[0]];
-    if (!isfinite(left))
-        return fail(session, CS_TICK_INVALID_INPUT, instruction->path, instruction->inputs[0]);
-
+    CsValue *pool = session->pending_pool;
     CsNode *node = instruction->node;
     const CsNodeType *type = node->type;
-    float value;
-    if (instruction->input_count == 2) {
-        const float right = pool[instruction->inputs[1]];
-        if (!isfinite(right))
-            return fail(session, CS_TICK_INVALID_INPUT, instruction->path, instruction->inputs[1]);
-        value = type->step_binary(node, left, right, dt);
-    } else {
-        value = type->step(node, left, dt);
+    CsValue inputs[2];
+    for (uint32_t i = 0; i < instruction->input_count; ++i) {
+        const uint32_t slot = instruction->inputs[i];
+        inputs[i] = pool[slot];
+        if (!cs_value_valid(inputs[i], type->sample_type))
+            return fail(session, CS_TICK_INVALID_INPUT, instruction->path, slot);
     }
-    if (!isfinite(value))
+    const CsValue value = type->step(node, inputs, dt);
+    if (!cs_value_valid(value, type->sample_type))
         return fail(session, CS_TICK_INVALID_OUTPUT, instruction->path, instruction->output);
     pool[instruction->output] = value;
     return true;
 }
 
-static bool validate_ports(const CsExecutionPlan *plan, const CsPortValue *inputs, uint32_t input_count,
+static bool execute_row(CsExecutionSession *session, CsCdcRuntime *pending, CsTickRow row, float dt) {
+    switch (row.kind) {
+        case CS_TICK_ROW_CDC_ADVANCE:
+            cs_cdc_advance(pending, row.index);
+            return true;
+        case CS_TICK_ROW_CDC_READ:
+            cs_cdc_read(pending, row.index);
+            return true;
+        case CS_TICK_ROW_DELAY_READ: {
+            const CsInstruction *node = &session->plan->rows[row.index];
+            const CsValue sample = node->node->type->previous_output(node->node);
+            if (!cs_value_valid(sample, node->node->type->sample_type))
+                return fail(session, CS_TICK_INVALID_OUTPUT, node->path, node->output);
+            pending->pool[node->output] = sample;
+            return true;
+        }
+        case CS_TICK_ROW_NODE:
+        case CS_TICK_ROW_DELAY_STORE:
+            return evaluate(session, &session->plan->rows[row.index], dt);
+        case CS_TICK_ROW_CDC_WRITE:
+            break; /* The executor publishes these rows after validation. */
+    }
+    return false;
+}
+
+static bool validate_ports(const CsExecutionSession *session, const CsPortValue *inputs, uint32_t input_count,
                            const CsPortValue *outputs, uint32_t output_count) {
+    const CsExecutionPlan *plan = session->plan;
     if ((input_count && !inputs) || (output_count && !outputs)) return false;
     for (uint32_t i = 0; i < input_count; ++i) {
-        if (!slot_in_list(inputs[i].slot, plan->input_slots, plan->input_count) ||
-            !isfinite(inputs[i].value)) return false;
+        const uint32_t slot = inputs[i].slot;
+        if (!slot_in_list(slot, plan->input_slots, plan->input_count) ||
+            !cs_value_valid(inputs[i].value, plan->slot_types[slot])) return false;
+        for (uint32_t j = 0; j < session->cdc.channel_count; ++j) {
+            if (buffered_input(&session->cdc.descs[j], slot)) return false;
+        }
         for (uint32_t j = 0; j < i; ++j) {
             if (inputs[j].slot == inputs[i].slot) return false;
         }
@@ -176,18 +299,19 @@ bool cs_execution_session_step(CsExecutionSession *session, uint32_t domain, flo
     const CsDomainDesc *clock = &plan->domains[domain];
     session->fault.domain = clock->name;
     if (clock->boundary_only) return fail(session, CS_TICK_INVALID_DOMAIN, NULL, UINT32_MAX);
-    if (!validate_ports(plan, inputs, input_count, outputs, output_count))
+    if (!validate_ports(session, inputs, input_count, outputs, output_count))
         return fail(session, CS_TICK_INVALID_IO, NULL, UINT32_MAX);
     if (!cs_resolve_dt(has_dt ? dt : (clock->has_default_dt ? clock->default_dt : 0.0f),
                        clock->min_dt, clock->max_dt, &dt))
         return fail(session, CS_TICK_INVALID_DT, NULL, UINT32_MAX);
     if (!session->enabled) {
-        for (uint32_t i = 0; i < output_count; ++i) outputs[i].value = 0.0f;
+        for (uint32_t i = 0; i < output_count; ++i)
+            outputs[i].value = zero_value(plan->slot_types[outputs[i].slot]);
         return true;
     }
 
     const size_t pool_bytes = plan->pool_size * sizeof *session->pool;
-    float *pool = session->pending_pool;
+    CsValue *pool = session->pending_pool;
     memcpy(pool, session->pool, pool_bytes);
     for (uint32_t i = 0; i < input_count; ++i) pool[inputs[i].slot] = inputs[i].value;
 
@@ -198,34 +322,30 @@ bool cs_execution_session_step(CsExecutionSession *session, uint32_t domain, flo
         pending.states = session->pending_channels;
         memcpy(pending.states, session->cdc.states, channel_bytes);
     }
-    if (!cs_cdc_begin_domain(&pending, domain)) return false;
-
-    for (uint32_t i = 0; i < clock->row_count; ++i) {
-        const CsInstruction *row = &plan->rows[plan->domain_rows[clock->row_offset + i]];
-        const CsNodeType *type = row->node->type;
-        if (type->previous_output) {
-            const float previous = type->previous_output(row->node);
-            if (!isfinite(previous)) return fail(session, CS_TICK_INVALID_OUTPUT, row->path, row->output);
-            pool[row->output] = previous;
-        }
-    }
-    for (uint32_t i = 0; i < clock->row_count; ++i) {
-        const CsInstruction *row = &plan->rows[plan->domain_rows[clock->row_offset + i]];
-        if (!evaluate(session, row, dt)) return false;
+    TickCursor cursor = {0};
+    CsTickRow row = {0};
+    bool has_row = next_tick_row(session, domain, &cursor, &row);
+    while (has_row && row.kind != CS_TICK_ROW_CDC_WRITE) {
+        if (!execute_row(session, &pending, row, dt)) return false;
+        has_row = next_tick_row(session, domain, &cursor, &row);
     }
     for (uint32_t i = 0; i < output_count; ++i) {
-        if (!isfinite(pool[outputs[i].slot]))
+        const uint32_t slot = outputs[i].slot;
+        if (!cs_value_valid(pool[slot], plan->slot_types[slot]))
             return fail(session, CS_TICK_INVALID_OUTPUT, NULL, outputs[i].slot);
     }
 
-    for (uint32_t i = 0; i < pending.channel_count; ++i) {
-        const CsCdcDesc *channel = &pending.descs[i];
-        if (channel->producer_domain == domain && !isfinite(pool[channel->src_slot]))
-            return fail(session, CS_TICK_INVALID_OUTPUT, NULL, channel->src_slot);
+    /* Validate all writes before touching the shared FIFO storage. */
+    TickCursor writes = cursor;
+    CsTickRow first_write = row;
+    for (bool has_write = has_row; has_write; has_write = next_tick_row(session, domain, &cursor, &row)) {
+        const uint32_t slot = pending.descs[row.index].src_slot;
+        if (!cs_value_valid(pool[slot], plan->slot_types[slot]))
+            return fail(session, CS_TICK_INVALID_OUTPUT, NULL, slot);
     }
-
-    /* FIFO storage is shared: begin only reads it, and end runs after all checks. */
-    if (!cs_cdc_end_domain(&pending, domain)) return false;
+    row = first_write;
+    for (bool has_write = has_row; has_write; has_write = next_tick_row(session, domain, &writes, &row))
+        cs_cdc_write(&pending, row.index);
     for (uint32_t i = 0; i < clock->row_count; ++i) {
         CsNode *node = plan->rows[plan->domain_rows[clock->row_offset + i]].node;
         if (node->type->commit) node->type->commit(node);
@@ -245,11 +365,20 @@ bool cs_execution_session_set_enabled(CsExecutionSession *session, bool enabled)
 }
 
 bool cs_execution_session_read_signal(const CsExecutionSession *session, const char *name, float *value) {
+    CsValue sample;
+    if (!value || !cs_execution_session_read_value(session, name, &sample) || sample.type != CS_VALUE_F32)
+        return false;
+    *value = sample.as.f32;
+    return true;
+}
+
+bool cs_execution_session_read_value(const CsExecutionSession *session, const char *name, CsValue *value) {
     if (!session || !session->plan || !session->pool || !name || !value) return false;
     const CsExecutionPlan *plan = session->plan;
     if (!plan->signal_names) return false;
     for (uint32_t slot = 0; slot < plan->pool_size; ++slot) {
-        if (strcmp(name, plan->signal_names[slot]) == 0 && isfinite(session->pool[slot])) {
+        if (strcmp(name, plan->signal_names[slot]) == 0 &&
+            cs_value_valid(session->pool[slot], plan->slot_types[slot])) {
             *value = session->pool[slot];
             return true;
         }
@@ -257,19 +386,34 @@ bool cs_execution_session_read_signal(const CsExecutionSession *session, const c
     return false;
 }
 
-bool cs_execution_session_set_input(CsExecutionSession *pipeline, uint32_t slot, float value) {
-    if (pipeline == 0 || pipeline->plan == 0 || pipeline->pool == 0 || !isfinite(value)) {
+bool cs_execution_session_read_channel(const CsExecutionSession *session, const char *link_id, CsCdcState *state) {
+    if (!session || !link_id || !state || !session->cdc.descs || !session->cdc.states) return false;
+    for (uint32_t i = 0; i < session->cdc.channel_count; ++i) {
+        const char *id = session->cdc.descs[i].link_id;
+        if (id && strcmp(id, link_id) == 0) {
+            *state = session->cdc.states[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+bool cs_execution_session_set_input(CsExecutionSession *pipeline, uint32_t slot, CsValue value) {
+    if (pipeline == 0 || pipeline->plan == 0 || pipeline->pool == 0) {
         return false;
     }
     const CsExecutionPlan *p = pipeline->plan;
-    if (!slot_in_list(slot, p->input_slots, p->input_count)) {
+    if (!slot_in_list(slot, p->input_slots, p->input_count) || !cs_value_valid(value, p->slot_types[slot])) {
         return false;
     }
     pipeline->pool[slot] = value;
+    for (uint32_t i = 0; i < pipeline->cdc.channel_count; ++i) {
+        if (buffered_input(&pipeline->cdc.descs[i], slot)) cs_cdc_write(&pipeline->cdc, i);
+    }
     return true;
 }
 
-bool cs_execution_session_get_output(const CsExecutionSession *pipeline, uint32_t slot, float *value) {
+bool cs_execution_session_get_output(const CsExecutionSession *pipeline, uint32_t slot, CsValue *value) {
     if (value == 0 || pipeline == 0 || pipeline->plan == 0 || pipeline->pool == 0) {
         return false;
     }
@@ -277,7 +421,7 @@ bool cs_execution_session_get_output(const CsExecutionSession *pipeline, uint32_
     if (!slot_in_list(slot, p->output_slots, p->output_count)) {
         return false;
     }
-    if (!isfinite(pipeline->pool[slot])) return false;
+    if (!cs_value_valid(pipeline->pool[slot], p->slot_types[slot])) return false;
     *value = pipeline->pool[slot];
     return true;
 }

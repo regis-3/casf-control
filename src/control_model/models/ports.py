@@ -13,7 +13,7 @@ from typing import TypeGuard
 from ..numeric import as_f32, finite_f64
 
 Scalar = bool | int | float
-Signal = Scalar | dict[str, Scalar]
+SignalValue = Scalar | dict[str, Scalar]
 
 INTEGER_RANGES = {"i32": (-(2**31), 2**31 - 1), "u32": (0, 2**32 - 1)}
 PORT_TYPES = {"f32", "f64", "bool", *INTEGER_RANGES}
@@ -48,6 +48,9 @@ def is_name(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value) and value.strip() == value and "." not in value
 
 
+TEMPERATURE_SAMPLE = StructType("TemperatureSample", {"temperature": "f32", "valid": "bool"})
+
+
 def _validate_initial_scalar(value: object, label: str) -> None:
     if type(value) not in (bool, int, float) or (isinstance(value, float) and not isfinite(value)):
         raise ValueError(f"{label} must be a finite number or boolean")
@@ -80,7 +83,7 @@ def _validate_scalar(value: object, dtype: str, label: str) -> Scalar:
     raise ValueError(f"{label} must be a {dtype} integer")
 
 
-def validate_value(value: object, dtype: PortType, label: str) -> Signal:
+def validate_value(value: object, dtype: PortType, label: str) -> SignalValue:
     if isinstance(dtype, str):
         return _validate_scalar(value, dtype, label)
     if not isinstance(value, Mapping) or value.keys() != {field for field, _ in dtype.fields}:
@@ -96,7 +99,7 @@ def _initial_scalar(dtype: str) -> Scalar:
     return 0 if dtype in INTEGER_RANGES else 0.0
 
 
-def initial_value(dtype: PortType) -> Signal:
+def initial_value(dtype: PortType) -> SignalValue:
     if isinstance(dtype, StructType):
         return {field: _initial_scalar(field_type) for field, field_type in dtype.fields}
     return _initial_scalar(dtype)

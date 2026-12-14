@@ -2,8 +2,8 @@ import unittest
 
 from control_model import (
     Adder, ExecutionSession, Gain, Integrator, Multiplexer, Node, Pipeline,
-    TableExecutor, UnitDelay, build_pipeline_signal_graph, build_tick_dag,
-    compile_pipeline, slice_unit,
+    UnitDelay, build_tick_dag, compile_pipeline, expanded_graph,
+    deserialize_model, resolve_pipeline, serialize_model, slice_domain, slice_unit,
 )
 
 
@@ -34,18 +34,20 @@ class OopExecutionTests(unittest.TestCase):
         root.connect("in.select", "consumer.select")
         root.expose("y", "consumer.y")
 
-        graph = build_pipeline_signal_graph(root)
-        dag = build_tick_dag(graph)
+        resolved = resolve_pipeline(root)
+        dag = build_tick_dag(resolved)
         table = compile_pipeline(dag)
         self.assertIs(table.dag, dag)
-        self.assertEqual(table.domain_steps["fast"].rows, (1,))
-        self.assertEqual(table.domain_steps["slow"].rows, (0, 2))
+        self.assertEqual([table.instructions[i].kind for i in table.domain_steps["fast"].rows],
+                         ["node", "cdc_write"])
+        self.assertEqual([table.instructions[i].kind for i in table.domain_steps["slow"].rows],
+                         ["cdc_read", "delay_read", "node", "delay_store"])
         self.assertEqual([(call.path, call.domain, call.unit) for call in dag.calls], [
             ("root.consumer.mux", "slow", "mcu"),
             ("root.producer", "fast", "host"),
             ("root.consumer.delay", "slow", "mcu"),
         ])
-        route, = graph.routes
+        route, = resolved.routes
         mux = dag.dependencies["root.consumer.mux"]
         self.assertEqual(mux.model_inputs, ("in.select",))
         self.assertEqual(mux.cdc_reads, (route.destination,))
@@ -60,38 +62,131 @@ class OopExecutionTests(unittest.TestCase):
                          (outgoing.source, outgoing.destination))
 
         session = ExecutionSession(root)
-        executor = TableExecutor(session)
-        executor.step({"x": 4.0}, domain="fast")
-        self.assertEqual(executor.step({"select": False}, domain="slow")["y"], 4.0)
-        executor.step({"x": 8.0}, domain="fast")
+        session.step({"x": 4.0}, domain="fast")
+        self.assertEqual(session.step({"select": False}, domain="slow")["y"], 4.0)
+        session.step({"x": 8.0}, domain="fast")
         checkpoint = session.snapshot()
-        self.assertEqual(executor.step({"select": True}, domain="slow")["y"], 4.0)
+        self.assertEqual(session.step({"select": True}, domain="slow")["y"], 4.0)
         session.rewind(1)
         self.assertEqual(session.snapshot(), checkpoint)
-        self.assertEqual(executor.step({"select": False}, domain="slow")["y"], 8.0)
+        self.assertEqual(session.step({"select": False}, domain="slow")["y"], 8.0)
+
+    def test_domain_group_shares_one_fifo_at_a_composite_input(self):
+        root = Pipeline("root", ("command",), ("motor", "monitor"))
+        root.domains = {"fast": {}, "slow": {}}
+        controller = root.add(Gain("controller"), inputs={"in": "in.command"})
+        controller.domain = "fast"
+        drive = Pipeline("drive", ("command",), ("motor", "monitor"))
+        drive.domain = "slow"
+        drive.add(Gain("motor", k=2.0), inputs={"in": "in.command"})
+        drive.add(Gain("monitor"), inputs={"in": "in.command"})
+        drive.expose("motor", "motor.out")
+        drive.expose("monitor", "monitor.out")
+        root.add(drive)
+        root.connect("controller.out", "drive.command",
+                     cdc={"type": "fifo", "domain": "slow", "capacity": 2, "init": 0.0})
+        root.expose("motor", "drive.motor")
+        root.expose("monitor", "drive.monitor")
+
+        resolved = resolve_pipeline(root)
+        self.assertIsNone(resolved.resolution_error)
+        slow = resolved.calls_by_domain["slow"]
+        self.assertEqual([call.path for call in slow], ["root.drive.motor", "root.drive.monitor"])
+        route, = resolved.routes
+        self.assertEqual(route.destination_endpoint, "root.drive.command")
+        self.assertEqual([call.inputs for call in slow], [(route.destination,), (route.destination,)])
+
+        diagnostic = expanded_graph(resolved)
+        domains = {domain["name"]: domain for domain in diagnostic["domains"]}
+        self.assertEqual(domains["slow"]["incoming_channels"], [route.channel_id])
+        self.assertEqual(domains["fast"]["outgoing_channels"], [route.channel_id])
+        self.assertEqual([channel["id"] for channel in diagnostic["channels"]], [route.channel_id])
+
+        table = compile_pipeline(resolved)
+        slot = table.signal_slots[route.destination]
+        table_read, motor, monitor = (table.instructions[i] for i in table.domain_steps["slow"].rows)
+        self.assertEqual((table_read.kind, table_read.route, table_read.slot), ("cdc_read", route, slot))
+        self.assertEqual((motor.inputs, monitor.inputs), ((slot,), (slot,)))
+
+        slow_model = slice_domain(resolved, "slow")
+        self.assertEqual(slow_model.input_types, {"command": "f32"})
+        self.assertEqual(tuple(slow_model.children), ("drive",))
+        self.assertEqual(slow_model.children["drive"].input_ports, ("command",))
+        link, = (link for link in slow_model.links if link.link_id == route.link_id)
+        self.assertEqual((link.source, link.destination), ("in.command", "drive.command"))
+        self.assertEqual((link.link_id, link.boundary, link.cdc), (route.link_id, "model", route.config))
+
+        restored = deserialize_model(serialize_model(slow_model), resolve_type={"Gain": Gain}.get)
+        session = ExecutionSession(restored)
+        sliced_route, = session.table.routes
+        self.assertEqual((sliced_route.link_id, sliced_route.channel_id), (route.link_id, route.channel_id))
+        self.assertEqual(len(session.channels), 1)
+        for sample in (1.0, 2.0, 3.0):
+            session.write_input("command", sample)
+        self.assertEqual(session.step(domain="slow"), {"motor": 4.0, "monitor": 2.0})
+        self.assertEqual(session.step(domain="slow"), {"motor": 6.0, "monitor": 3.0})
+        reads = [event for event in session.events if event["kind"] == "cdc_read"]
+        self.assertEqual([(event["link_id"], event["value"]) for event in reads],
+                         [(route.link_id, 2.0), (route.link_id, 3.0)])
+        detail = session.inspect(route.channel_id)
+        detail["state"]["buffer"].append(99.0)
+        self.assertEqual(session.describe()["channels"][0]["state"]["buffer"], [])
+        report = session.tick_report(route.channel_id, "root.drive.motor.out")
+        self.assertEqual(report["attempt"]["domain"], "slow")
+        self.assertEqual([item["kind"] for item in report["signals_and_state"]], ["cdc", "signal"])
+
+    def test_start_creates_independent_full_subtree_and_leaf_sessions(self):
+        root = Pipeline("root", ("command",), ("value",))
+        root.domains = {"slow": {"dt": 0.5}}
+        drive = Pipeline("drive", ("command",), ("value",))
+        motor = drive.add(Integrator("motor"), inputs={"in": "in.command"})
+        drive.expose("value", "motor.out")
+        root.add(drive, inputs={"command": "in.command"})
+        root.expose("value", "drive.value")
+
+        full, subtree, leaf = root.start(), drive.start(), motor.start(history_limit=2, trace_nodes=False)
+        full.write_input("command", 2.0)
+        self.assertEqual(full.step(), {"value": 1.0})
+        self.assertEqual(subtree.step({"command": 4.0}), {"value": 2.0})
+        self.assertEqual(leaf.step({"in": 8.0}), {"out": 4.0})
+        self.assertEqual(leaf.step(), {"out": 8.0})
+        self.assertEqual(motor.value, 0.0)
+        self.assertEqual(full.inspect("root.drive.motor")["state"], 1.0)
+        self.assertEqual(subtree.inspect("drive.motor")["state"], 2.0)
+        self.assertFalse(any(event["kind"] == "node_step" for event in leaf.events))
+        with self.assertRaises(ValueError):
+            leaf.rewind(2)
+        leaf.rewind(1)
+        self.assertEqual(leaf.snapshot()["outputs"], {"out": 4.0})
+        leaf.subscribe(lambda event: leaf.pause() if event["kind"] == "tick_committed" else None)
+        self.assertEqual(leaf.step(), {"out": 8.0})
+        with self.assertRaisesRegex(RuntimeError, "paused"):
+            leaf.step()
+        leaf.resume()
+        self.assertEqual(leaf.step(), {"out": 12.0})
 
     def test_tick_dag_rejects_direct_cycle_after_port_resolution(self):
         root = Pipeline("root", (), ())
         root.add(Gain("a"), inputs={"in": "b.out"})
         root.add(Gain("b"), inputs={"in": "a.out"})
 
-        graph = build_pipeline_signal_graph(root)
-        self.assertIsNone(graph.resolution_error)
+        resolved = resolve_pipeline(root)
+        self.assertIsNone(resolved.resolution_error)
         with self.assertRaisesRegex(ValueError, "Cyclic direct links among root.a, root.b"):
-            build_tick_dag(graph)
+            build_tick_dag(resolved)
 
     def test_table_uses_model_nodes_and_retains_named_diagnostics_on_rewind(self):
         pipeline = controller()
         session = ExecutionSession(pipeline)
-        table = TableExecutor(session)
         received = []
         session.subscribe(received.append)
 
-        self.assertAlmostEqual(table.step({"error": 2.0}, 0.1)["command"], 3.1, places=6)
+        self.assertAlmostEqual(session.step({"error": 2.0}, 0.1)["command"], 3.1, places=6)
         checkpoint = session.snapshot()
-        self.assertAlmostEqual(table.step({"error": 2.0}, 0.1)["command"], 3.2, places=6)
-        self.assertIs(table.instructions[1].node, pipeline.children["i"])
-        self.assertEqual(table.signal_names[table.instructions[1].outputs[0]], "controller.i.out")
+        self.assertAlmostEqual(session.step({"error": 2.0}, 0.1)["command"], 3.2, places=6)
+        instruction = session.table.instructions[1]
+        self.assertIs(instruction.node, pipeline.children["i"])
+        self.assertEqual(session.table.names[instruction.outputs[0]], "controller.i.out")
         self.assertAlmostEqual(pipeline.children["i"].value, 0.2)
         self.assertEqual(sum(event["kind"] == "node_step" for event in received), 6)
         self.assertEqual(received[1]["node"], "controller.i")
@@ -109,11 +204,10 @@ class OopExecutionTests(unittest.TestCase):
     def test_failure_rolls_back_all_nodes_and_reports_attempt(self):
         pipeline = controller()
         session = ExecutionSession(pipeline)
-        table = TableExecutor(session)
-        table.step({"error": 2.0}, 0.1)
+        session.step({"error": 2.0}, 0.1)
         before = session.snapshot()
         with self.assertRaisesRegex(ValueError, "finite f32"):
-            table.step({"error": 2e38}, 1.0)
+            session.step({"error": 2e38}, 1.0)
         self.assertEqual(session.snapshot(), before)
         event = session.events[-1]
         self.assertEqual(event["kind"], "tick_failed")
@@ -143,11 +237,10 @@ class OopExecutionTests(unittest.TestCase):
         model = Pipeline("model", inputs=(), outputs=())
         model.add(BrokenNode())
         session = ExecutionSession(model)
-        table = TableExecutor(session)
         checkpoint = session.snapshot()
 
         with self.assertRaisesRegex(RuntimeError, "step failed"):
-            table.step({}, 0.1)
+            session.step({}, 0.1)
         self.assertEqual(session.snapshot(), checkpoint)
         attempt, = session.events[-1]["attempts"]
         self.assertEqual(attempt["node"], "model.broken")
@@ -161,9 +254,8 @@ class OopExecutionTests(unittest.TestCase):
         root.add(inner, inputs={"x": "in.x"})
         root.expose("y", "inner.y")
         session = ExecutionSession(root)
-        table = TableExecutor(session)
-        self.assertAlmostEqual(table.step({"x": 1.0}, 0.5)["y"], 1.0)
-        self.assertAlmostEqual(table.step({"x": 1.0}, 0.5)["y"], 2.0)
+        self.assertAlmostEqual(session.step({"x": 1.0}, 0.5)["y"], 1.0)
+        self.assertAlmostEqual(session.step({"x": 1.0}, 0.5)["y"], 2.0)
         self.assertAlmostEqual(inner.children["i"].value, 2.0)
         self.assertEqual(session.events[-2]["node"], "root.inner.i")
         snapshot = session.snapshot()

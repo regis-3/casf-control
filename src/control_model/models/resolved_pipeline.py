@@ -7,7 +7,7 @@ from typing import Any
 
 from ..nodes import Node, Pipeline
 from .ports import PortType, StructType
-from .schema import BoundaryCdc, CdcSpec
+from .schema import BoundaryCdc, CdcSpec, LinkBoundary
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,7 @@ class _Call:
 @dataclass(frozen=True)
 class _Route:
     id: str
+    link_id: str
     channel_id: str
     source: str
     destination: str
@@ -31,6 +32,12 @@ class _Route:
     consumer: str | None
     source_endpoint: str
     destination_endpoint: str
+
+    @property
+    def input_port(self) -> str | None:
+        if self.source.startswith("in."):
+            return self.source[3:]
+        return None
 
 
 @dataclass(frozen=True)
@@ -44,11 +51,12 @@ class ResolvedLink:
     channel_id: str | None
     source_signal: str | None
     destination_signal: str | None
+    boundary: LinkBoundary | None = None
 
 
 @dataclass(frozen=True)
-class PipelineSignalGraph:
-    """Named signal connections and CDC routes for a built Pipeline."""
+class ResolvedPipeline:
+    """Expanded nodes, named connections, and domain groups for a built Pipeline."""
 
     root: Pipeline
     nodes: dict[str, Node]
@@ -58,10 +66,9 @@ class PipelineSignalGraph:
     domain_configs: dict[str | None, dict[str, Any]]
     signal_types: dict[str, PortType]
     calls: tuple[_Call, ...]
+    calls_by_domain: dict[str | None, tuple[_Call, ...]]
+    producer_domains: dict[str, str | None]
     consumers: dict[str, list[_Call]]
     routes: list[_Route]
     outputs: dict[str, str]
     resolution_error: str | None = None
-
-
-ResolvedGraph = PipelineSignalGraph

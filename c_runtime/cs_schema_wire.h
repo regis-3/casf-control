@@ -3,10 +3,10 @@
  * NUL-terminated names, and length-prefixed blocks.
  */
 
-#ifndef CS_NODE_WIRE_H
-#define CS_NODE_WIRE_H
+#ifndef CS_SCHEMA_WIRE_H
+#define CS_SCHEMA_WIRE_H
 
-#include "cs_node.h"
+#include "cs_node_schema.h"
 
 #include <float.h>
 #include <string.h>

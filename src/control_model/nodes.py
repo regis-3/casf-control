@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from typing import Any
+from copy import deepcopy
+from typing import TYPE_CHECKING, Any
 
-from .models.ports import PortType, Signal
-from .models.schema import BoundaryCdc, CdcSpec, Link
+from .models.ports import PortType, SignalValue
+from .models.schema import BoundaryCdc, CdcSpec, Link, LinkBoundary
+
+if TYPE_CHECKING:
+    from .execution import ExecutionSession
 
 
 class Node:
@@ -31,6 +35,7 @@ class Node:
         self.children: dict[str, Node] = {}
         self.domain: str | None = None
         self.unit: str | None = None
+        self.labels: tuple[str, ...] = ()
         self.input_types = {port: self.input_types.get(port, "f32") for port in self.input_ports}
         self.output_types = {port: self.output_types.get(port, "f32") for port in self.output_ports}
 
@@ -43,7 +48,36 @@ class Node:
         for child in self.children.values():
             yield from child.walk()
 
-    def step(self, *inputs: Signal, dt: float) -> Signal | tuple[Signal, ...] | None:
+    def start(self, *, history_limit: int | None = None, trace_nodes: bool = True) -> ExecutionSession:
+        """Start an independent run using this node's current state and port contracts."""
+        from .execution import ExecutionSession
+
+        contexts: list[Pipeline] = []
+        parent = self.parent
+        while parent is not None:
+            contexts.append(parent)
+            parent = parent.parent
+        model = deepcopy(self, {id(self.parent): None})
+        if model.domain is None:
+            model.domain = next((context.domain for context in contexts if context.domain is not None), None)
+        if model.unit is None:
+            model.unit = next((context.unit for context in contexts if context.unit is not None), None)
+        domains = {name: config for context in reversed(contexts) for name, config in context.domains.items()}
+        if isinstance(model, Pipeline):
+            pipeline = model
+            domains.update(pipeline.domains)
+        else:
+            pipeline = Pipeline(model.id, model.input_types, model.output_types)
+            pipeline.add(model, inputs={port: f"in.{port}" for port in model.input_ports})
+            for port in model.output_ports:
+                pipeline.expose(port, f"{model.id}.{port}")
+        pipeline.domains = deepcopy(domains)
+        for node in pipeline.walk():
+            if isinstance(node, Pipeline):
+                node._frozen = node._session_bound = False
+        return ExecutionSession(pipeline, history_limit=history_limit, trace_nodes=trace_nodes)
+
+    def step(self, *inputs: SignalValue, dt: float) -> SignalValue | tuple[SignalValue, ...] | None:
         """Consume inputs in port order and return values in output port order."""
         raise NotImplementedError
 
@@ -100,12 +134,13 @@ class Pipeline(Node):
         return node
 
     def connect(self, source: str, destination: str,
-                *, cdc: CdcSpec | Mapping[str, Any] | None = None) -> None:
+                *, cdc: CdcSpec | Mapping[str, Any] | None = None,
+                boundary: LinkBoundary | None = None, link_id: str | None = None) -> None:
         self._ensure_mutable()
         if any(link.destination == destination for link in self.links):
             raise ValueError(f"Multiple links to {destination!r}")
         spec = CdcSpec.from_mapping(cdc) if isinstance(cdc, Mapping) else cdc
-        self.links.append(Link(source, destination, spec))
+        self.links.append(Link(source, destination, spec, boundary=boundary, link_id=link_id))
 
     def expose(self, port: str, source: str) -> None:
         self._ensure_mutable()

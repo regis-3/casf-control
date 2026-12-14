@@ -42,7 +42,7 @@ Other stateful operators compute outputs and next state from current inputs and 
 
 3. **Explicit CDC Channels:** Provide explicit `ZOH`, `UnitDelay`, `FIFO`, and `Pulse` channels for cross-domain data transfer and delay semantics.
 
-4. **System Boundary Slicing (`load_pipeline(..., target_unit=...)`):** Extract a hierarchical sub-graph by `unit` (e.g., a controller without plant dynamics) and expose clear external boundary inputs and outputs.
+4. **System boundary slicing with `slice_unit(model, unit)`.** Extract a hierarchical subgraph by `unit` and expose its external inputs and outputs.
 
 5. **Deterministic Execution & State Control:** Support `reset()`, deterministic step execution per domain, and state `snapshot()` / `restore()` where supported by the runner.
 
@@ -64,7 +64,7 @@ Other stateful operators compute outputs and next state from current inputs and 
 
 * **Feedback Loops & Execution Order:** Control loops naturally contain cycles through states or delays. Mistaking a valid state-delayed loop for an invalid cycle—or running nodes in an inconsistent order within a domain—changes dynamic phase and stability.
 
-* **Boundary Cut Semantics (`target_unit`):** When compiling part of a system (e.g., removing plant nodes), links crossing the cut become external boundary signals. Missing or misclassifying a cut wire breaks closed-loop or open-loop test harnesses.
+* **Boundary cut semantics.** When slicing by `unit`, links crossing the cut become external boundary signals. Missing or misclassifying a cut wire breaks closed-loop or open-loop test harnesses.
 
 * **Slot & Index Alignment (`ExecutionTable`):** In flat-pool execution, any mismatch between port/param/state slot indices and operator implementations causes silent wrong-signal reads or corrupted state snapshots.
 

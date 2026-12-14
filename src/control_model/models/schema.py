@@ -10,40 +10,67 @@ from __future__ import annotations
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any
+from enum import Enum, auto
+from typing import Any, Literal
 
 from .ports import (
     PORT_TYPES,
     PortType,
-    Signal,
+    SignalValue,
     StructType,
+    is_name,
     validate_initial_sample,
     validate_value,
 )
 
 
+class _CdcDomainDefault(Enum):
+    OMITTED = auto()
+
+
+LinkBoundary = Literal["unit", "model"]
+
+
+def _label_values(value: object, name: str) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)) or any(not isinstance(label, str) for label in value):
+        raise ValueError(f"{name} must be an array of strings")
+    return tuple(value)
+
+
 @dataclass(frozen=True)
 class CdcSpec:
     type: str = "zoh"
-    init: Signal | None = None
+    init: SignalValue | None = None
     capacity: int | None = None
+    # None represents an explicit JSON null for an external implementation.
+    domain: str | None | _CdcDomainDefault = _CdcDomainDefault.OMITTED
+    labels: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.type not in ("zoh", "latch", "unit_delay", "fifo", "pulse"):
             raise ValueError(f"CDC has unknown type {self.type!r}")
         if self.capacity is not None and (type(self.capacity) is not int or self.capacity < 1):
             raise ValueError("CDC capacity must be a positive integer")
+        if (self.domain is not _CdcDomainDefault.OMITTED and self.domain is not None
+                and not is_name(self.domain)):
+            raise ValueError("CDC domain must be a non-empty name without dots or surrounding spaces, or null")
         if self.init is not None:
             validate_initial_sample(self.init, "CDC init")
             if isinstance(self.init, Mapping):
                 object.__setattr__(self, "init", dict(self.init))
+        object.__setattr__(self, "labels", _label_values(self.labels, "CDC labels"))
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> CdcSpec:
-        if set(value) - {"type", "init", "capacity"}:
+        if set(value) - {"type", "init", "capacity", "domain", "labels"}:
             raise ValueError("Unknown CDC fields")
-        return cls(value.get("type", "zoh"), value.get("init"),
-                   value.get("capacity"))
+        return cls(
+            type=value.get("type", "zoh"),
+            init=value.get("init"),
+            capacity=value.get("capacity"),
+            domain=value.get("domain", _CdcDomainDefault.OMITTED),
+            labels=value.get("labels", ()),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {"type": self.type}
@@ -51,6 +78,10 @@ class CdcSpec:
             result["init"] = deepcopy(self.init)
         if self.capacity is not None:
             result["capacity"] = self.capacity
+        if self.domain is not _CdcDomainDefault.OMITTED:
+            result["domain"] = self.domain
+        if self.labels:
+            result["labels"] = list(self.labels)
         return result
 
 
@@ -59,10 +90,16 @@ class Link:
     source: str
     destination: str
     cdc: CdcSpec | None = None
+    boundary: LinkBoundary | None = None
+    link_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.source or not self.destination:
             raise ValueError("Link endpoints cannot be empty")
+        if self.boundary is not None and self.boundary not in ("unit", "model"):
+            raise ValueError("Link boundary must be 'unit' or 'model'")
+        if self.link_id is not None and (not isinstance(self.link_id, str) or not self.link_id.strip()):
+            raise ValueError("Link ID must be a nonempty string")
         if self.cdc is not None and not isinstance(self.cdc, CdcSpec):
             if not isinstance(self.cdc, Mapping):
                 raise ValueError("Link CDC must be a CdcSpec or mapping")
@@ -70,6 +107,10 @@ class Link:
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {"from": self.source, "to": self.destination}
+        if self.link_id is not None:
+            result["id"] = self.link_id
+        if self.boundary is not None:
+            result["boundary"] = self.boundary
         if self.cdc is not None:
             result["cdc"] = self.cdc.to_dict()
         return result
@@ -132,6 +173,10 @@ class NodeSpec:
     links: tuple[Link, ...] = ()
     domains: dict[str, Any] = field(default_factory=dict)
     types: dict[str, StructType] = field(default_factory=dict)
+    labels: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "labels", _label_values(self.labels, f"{self.id} labels"))
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> NodeSpec:

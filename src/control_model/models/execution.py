@@ -4,35 +4,42 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from ..nodes import Node, Pipeline
 from ..numeric import F32_MAX, as_f32, f32, finite_f32
 from ..operators import UnitDelay
-from .graph import PipelineSignalGraph, _Call, _Route
+from .resolved_pipeline import ResolvedPipeline, _Call, _Route
 from .ports import PortType, StructType
 from .schema import BoundaryCdc
 
 
 @dataclass(frozen=True)
 class Instruction:
-    """A bound leaf call with numeric signal slots."""
+    """A node action with numeric signal slots."""
 
     path: str
     node: Node
     inputs: tuple[int, ...]
     outputs: tuple[int, ...]
     domain: str | None = None
+    kind: Literal["node", "delay_read", "delay_store"] = "node"
+
+
+@dataclass(frozen=True)
+class CdcInstruction:
+    """A channel action bound to its route and signal slot."""
+
+    kind: Literal["cdc_advance", "cdc_read", "cdc_write"]
+    route: _Route
+    slot: int
 
 
 @dataclass(frozen=True)
 class _DomainStep:
-    """Slot bindings for the phases of a domain tick."""
+    """Indices into the instruction table, in execution order."""
 
-    incoming: tuple[tuple[_Route, int], ...]
-    previous_outputs: tuple[tuple[UnitDelay, int, str], ...]
     rows: tuple[int, ...]
-    outgoing: tuple[tuple[_Route, int], ...]
 
 
 @dataclass(frozen=True)
@@ -72,7 +79,7 @@ class DomainTiming:
 class TickDag:
     """Named current-tick dependencies and their deterministic evaluation order."""
 
-    graph: PipelineSignalGraph
+    resolved_pipeline: ResolvedPipeline
     calls: tuple[_Call, ...]
     dependencies: dict[str, TickDependencies]
     delay_nodes: dict[str, UnitDelay]
@@ -87,12 +94,17 @@ class ExecutionTable:
     dag: TickDag
     names: tuple[str, ...]
     signal_slots: dict[str, int]
-    instructions: tuple[Instruction, ...]
+    instructions: tuple[Instruction | CdcInstruction, ...]
     domain_steps: dict[str | None, _DomainStep]
 
+    def node_calls(self, domain: str | None) -> tuple[Instruction, ...]:
+        """Return one bound call per node for formats that encode nodes separately."""
+        rows = (self.instructions[index] for index in self.domain_steps[domain].rows)
+        return tuple(row for row in rows if isinstance(row, Instruction) and row.kind != "delay_read")
+
     @property
-    def graph(self) -> PipelineSignalGraph:
-        return self.dag.graph
+    def resolved_pipeline(self) -> ResolvedPipeline:
+        return self.dag.resolved_pipeline
 
     @property
     def calls(self) -> tuple[_Call, ...]:
@@ -112,32 +124,32 @@ class ExecutionTable:
 
     @property
     def root(self) -> Pipeline:
-        return self.graph.root
+        return self.resolved_pipeline.root
 
     @property
     def struct_types(self) -> dict[str, StructType]:
-        return self.graph.struct_types
+        return self.resolved_pipeline.struct_types
 
     @property
     def boundary_cdc(self) -> tuple[BoundaryCdc, ...]:
-        return self.graph.boundary_cdc
+        return self.resolved_pipeline.boundary_cdc
 
     @property
     def domain_configs(self) -> dict[str | None, dict[str, Any]]:
-        return self.graph.domain_configs
+        return self.resolved_pipeline.domain_configs
 
     @property
     def signal_types(self) -> dict[str, PortType]:
-        return self.graph.signal_types
+        return self.resolved_pipeline.signal_types
 
     @property
     def consumers(self) -> dict[str, list[_Call]]:
-        return self.graph.consumers
+        return self.resolved_pipeline.consumers
 
     @property
     def routes(self) -> list[_Route]:
-        return self.graph.routes
+        return self.resolved_pipeline.routes
 
     @property
     def outputs(self) -> dict[str, str]:
-        return self.graph.outputs
+        return self.resolved_pipeline.outputs

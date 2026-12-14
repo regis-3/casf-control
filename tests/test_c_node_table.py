@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config/examples/pid_gain/controller.json"
 
 
-class CNodeTreeTests(unittest.TestCase):
+class CNodeTableTests(unittest.TestCase):
     def test_load_pid_gain_schema_into_static_nodes(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -24,31 +24,34 @@ class CNodeTreeTests(unittest.TestCase):
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "cs_nodes.h"
+#include "cs_runtime.h"
+#include "cs_node_schema.h"
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 
-static void check_tree(CsNode *root) {
-    assert(root && !root->parent && root->children.count == 2);
-    CsNode *const *children = root->children.items;
-    /* Model order deliberately differs from execution order. */
-    assert(children[0]->parent == root && strcmp(children[0]->id, "gain") == 0);
-    assert(children[1]->parent == root && strcmp(children[1]->id, "pid") == 0);
-    const uint8_t *links = root->links.items;
-    assert(root->links.count == 3);
-    assert(links[1] == 0); /* pid.out -> gain.in */
+static bool step(CsSchemaSession *session, float input, float dt, float *output) {
+    uint32_t in, out;
+    assert(cs_schema_session_port(session, false, "error", &in));
+    assert(cs_schema_session_port(session, true, "command", &out));
+    const CsPortValue inputs = {.slot = in, .value = cs_f32(input)};
+    CsPortValue outputs = {.slot = out};
+    if (!cs_execution_session_step(&session->execution, 0, dt, true, &inputs, 1, &outputs, 1)) return false;
+    assert(outputs.value.type == CS_VALUE_F32);
+    *output = outputs.value.as.f32;
+    return true;
+}
 
+static void check_steps(CsSchemaSession *session) {
     const float inputs[] = {1.0f, 3.0f, 2.0f, -1.0f};
     const float dt[] = {0.5f, 0.5f, 0.0f, 0.5f};
     const float expected[] = {2.5f, 7.5f, 5.5f, -3.5f};
     for (size_t i = 0; i < ARRAY_SIZE(inputs); ++i) {
         float output = 99.0f;
         if (i == 3) {
-            assert(!cs_node_step(root, 2e38f, 2.0f, &output));
+            assert(!step(session, 2e38f, 2.0f, &output));
             assert(output == 99.0f);
         }
-        assert(cs_node_step(root, inputs[i], dt[i], &output));
-        assert(output == expected[i]);
+        assert(step(session, inputs[i], dt[i], &output) && output == expected[i]);
     }
 }
 
@@ -65,32 +68,43 @@ int main(int argc, char **argv) {
     assert(argc == 3);
     static uint8_t data[512];
     static uint8_t updated[512];
-    static CsNode controller;
     static CsGain gain;
     static CsPid pid;
-    static CsNode *children[2];
+    static CsSchemaSession session;
+    static CsInstruction instructions[2];
+    static uint32_t rows[2], inputs[1], outputs[1];
+    static CsDomainDesc domains[1];
+    static const char *names[3];
+    static CsValueType types[3];
+    static CsValue pool[3], pending[3];
     const CsNodeTarget targets[] = {
-        {.node = &controller, .type = &cs_pipeline_node_type, .size = sizeof controller,
-         .children = children, .child_capacity = ARRAY_SIZE(children)},
-        {.node = &gain.node, .type = &cs_gain_type, .size = sizeof gain},
-        {.node = &pid.node, .type = &cs_pid_type, .size = sizeof pid},
+        {.node = &pid.node, .schema = &CsPidSchema, .size = sizeof pid},
+        {.node = &gain.node, .schema = &CsGainSchema, .size = sizeof gain},
+    };
+    const CsSchemaStorage storage = {
+        .instructions = instructions, .domain_rows = rows, .instruction_capacity = 2,
+        .domains = domains, .domain_capacity = 1, .signal_names = names, .slot_types = types,
+        .pool = pool, .pending_pool = pending, .slot_capacity = 3,
+        .input_slots = inputs, .input_capacity = 1, .output_slots = outputs, .output_capacity = 1,
     };
     const size_t length = read_schema(argv[1], data, sizeof data);
-    CsNode *loaded = cs_node_load(data, length, targets, ARRAY_SIZE(targets));
-    check_tree(loaded);
-    assert(cs_node_load(data, length, targets, ARRAY_SIZE(targets) - 1) == NULL);
+    assert(cs_schema_session_load(&session, data, length, targets, ARRAY_SIZE(targets), &storage));
+    check_steps(&session);
+    assert(!cs_schema_session_load(&session, data, length, targets, 1, &storage));
+    data[3] = 4;
+    assert(!cs_schema_session_load(&session, data, length, targets, ARRAY_SIZE(targets), &storage));
+    data[3] = 5;
 
-    /* A new runtime config can override the generated parameters. */
     const size_t updated_length = read_schema(argv[2], updated, sizeof updated);
-    loaded = cs_node_load(updated, updated_length, targets, ARRAY_SIZE(targets));
+    assert(cs_schema_session_load(&session, updated, updated_length, targets, ARRAY_SIZE(targets), &storage));
     float output = 0.0f;
-    assert(cs_node_step(loaded, 1.0f, 0.5f, &output) && output == 3.75f);
+    assert(step(&session, 1.0f, 0.5f, &output) && output == 3.75f);
     return 0;
 }
 ''', encoding="utf-8",
             )
-            runtime = ROOT / "src/control_model/compiler/runtime"
-            core = [runtime / name for name in ("cs_node.c", "cs_node_load.c", "cs_nodes.c", "cs_pid.c")]
+            runtime = ROOT / "c_runtime"
+            core = sorted(runtime.glob("*.c"))
             executable = work / "check"
             compiled = subprocess.run([
                 "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",

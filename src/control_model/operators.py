@@ -7,12 +7,22 @@ from dataclasses import asdict
 from math import isfinite
 
 from .models.operators import PIDState
+from .models.ports import TEMPERATURE_SAMPLE, SignalValue
 from .nodes import Node
 from .numeric import as_f32, f32, finite_f32
 
 
 # Port declarations define the arity and types that the executor validates.
 # Concrete step methods express those contracts with fixed signatures.
+class TemperatureRelay(Node):
+    type_name = "Relay"
+    input_ports = output_ports = ("sample",)
+    input_types = output_types = {"sample": TEMPERATURE_SAMPLE}
+
+    def step(self, sample: SignalValue, *, dt: float) -> SignalValue:  # type: ignore[override]
+        return sample
+
+
 class Integrator(Node):
     type_name = "Integrator"
     input_ports = ("in",)

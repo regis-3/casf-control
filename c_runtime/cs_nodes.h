@@ -1,0 +1,29 @@
+/* Shared C node and node type contracts.
+ * A node holds its place in the model and points to a type descriptor. Stateful
+ * types prepare the next value in step and publish it in commit.
+ */
+
+#ifndef CS_NODES_H
+#define CS_NODES_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "cs_value.h"
+
+typedef struct CsNode CsNode;
+
+typedef struct {
+    CsValueType sample_type;
+    uint32_t input_count;
+    CsValue (*step)(CsNode *node, const CsValue *inputs, float dt);
+    void (*commit)(CsNode *node);
+    CsValue (*previous_output)(const CsNode *node); /* Publishes a delay before evaluation. */
+} CsNodeType;
+
+struct CsNode {
+    const CsNodeType *type;
+};
+
+#endif

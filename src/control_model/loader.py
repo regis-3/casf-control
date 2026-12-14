@@ -19,12 +19,12 @@ def _read(path: Path) -> dict[str, Any]:
 
 
 def load_pipeline(path: str | Path, *, resolve_type: TypeLookup,
-                  search_paths: Sequence[str | Path] = (), target_unit: str | None = None) -> Pipeline:
+                  search_paths: Sequence[str | Path] = ()) -> Pipeline:
     """Load a root schema and referenced composite schemas from JSON files."""
     path = Path(path).resolve()
     document = _read(path)
     if document.get("format") == MODEL_FORMAT:
-        return _decode_document(document, resolve_type, target_unit)
+        return _decode_document(document, resolve_type)
     root = NodeSpec.from_dict(document)
     directories = [path.parent, *(Path(item).resolve() for item in search_paths)]
     directories += [parent / "library" for parent in path.parents if (parent / "library").is_dir()]
@@ -37,4 +37,4 @@ def load_pipeline(path: str | Path, *, resolve_type: TypeLookup,
             if spec.id in schemas and schemas[spec.id] != spec:
                 raise ValueError(f"Duplicate schema ID {spec.id!r}")
             schemas[spec.id] = spec
-    return build_pipeline(root, resolve_type=resolve_type, library=schemas, target_unit=target_unit)
+    return build_pipeline(root, resolve_type=resolve_type, library=schemas)

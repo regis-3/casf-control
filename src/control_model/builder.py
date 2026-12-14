@@ -10,7 +10,6 @@ from typing import Any
 from .models.build import TypeLookup, _BuildContext
 from .models.schema import NodeSpec
 from .nodes import Node, Pipeline
-from .partition import slice_unit
 
 
 def _override_children(children: tuple[NodeSpec, ...], overrides: Mapping[str, Any]) -> tuple[NodeSpec, ...]:
@@ -64,6 +63,7 @@ def _build(spec: NodeSpec, context: _BuildContext) -> Node:
     if type_name is not None and spec.nodes is None and base is None:
         node = _build_operator(spec, type_name, context.resolve_type)
         node.domain, node.unit = spec.domain or context.domain, spec.unit or context.unit
+        node.labels = spec.labels
         return node
 
     stack = context.stack
@@ -90,24 +90,23 @@ def _build(spec: NodeSpec, context: _BuildContext) -> Node:
     node.type_name = type_name or spec.id
     node.domain = spec.domain or base.domain or context.domain
     node.unit = spec.unit or base.unit or context.unit
+    node.labels = spec.labels
     node.domains.update(deepcopy(base.domains))
     child_context = replace(context, stack=stack, domain=node.domain, unit=node.unit, types=available_types)
     for child in children:
         node.add(_build(child, child_context))
     for link in links:
-        node.connect(link.source, link.destination, cdc=link.cdc)
+        node.connect(link.source, link.destination, cdc=link.cdc,
+                     boundary=link.boundary, link_id=link.link_id)
     _check_connections(node)
     return node
 
 
 def build_pipeline(spec: NodeSpec, *, resolve_type: TypeLookup,
-                   library: Mapping[str, NodeSpec] | None = None,
-                   target_unit: str | None = None) -> Pipeline:
+                   library: Mapping[str, NodeSpec] | None = None) -> Pipeline:
     """Instantiate a tree. The application resolves leaf types or returns None."""
     schemas = {**(library or {}), spec.id: spec}
     model = _build(spec, _BuildContext(resolve_type, schemas))
     if not isinstance(model, Pipeline):
         raise ValueError("Root schema must be a pipeline")
-    if target_unit is not None:
-        return slice_unit(model, target_unit)
     return model

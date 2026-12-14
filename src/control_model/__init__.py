@@ -1,22 +1,22 @@
 """Public API for building, running, and exporting control models.
 
 Load or build a Pipeline, bind it to an ExecutionSession, and advance one
-domain at a time with TableExecutor. The model can also be exported for C.
+domain at a time with session.step(). The model can also be exported for C.
 """
 
 from .builder import build_pipeline
 from .compiler.node_schema import encode_temperature_sample, export_node_schema
-from .execution import ExecutionSession, TableExecutor
+from .execution import ExecutionSession
 from .export import expanded_graph
-from .graph import build_pipeline_signal_graph, resolve_graph
 from .loader import load_pipeline
 from .models import BoundaryCdc, CdcSpec, Link, NodeSpec, StructType
 from .models.execution import ExecutionTable, Instruction, TickDag
-from .models.graph import PipelineSignalGraph, ResolvedGraph
+from .models.resolved_pipeline import ResolvedPipeline
 from .nodes import Node, Pipeline
-from .operators import PID, Adder, Clamp, Gain, Integrator, Multiplexer, Subtractor, UnitDelay
-from .partition import slice_unit
-from .planning import ExecutionPlan, build_tick_dag, compile_pipeline
+from .operators import PID, Adder, Clamp, Gain, Integrator, Multiplexer, Subtractor, TemperatureRelay, UnitDelay
+from .partition import slice_domain, slice_unit
+from .planning import build_tick_dag, compile_pipeline
+from .resolver import resolve_pipeline
 from .serialization import deserialize_model, save_model, serialize_model
 
 __all__ = [
@@ -25,7 +25,6 @@ __all__ = [
     "BoundaryCdc",
     "CdcSpec",
     "Clamp",
-    "ExecutionPlan",
     "ExecutionSession",
     "ExecutionTable",
     "Gain",
@@ -36,15 +35,13 @@ __all__ = [
     "Node",
     "NodeSpec",
     "Pipeline",
-    "PipelineSignalGraph",
-    "ResolvedGraph",
+    "ResolvedPipeline",
     "StructType",
     "Subtractor",
-    "TableExecutor",
+    "TemperatureRelay",
     "TickDag",
     "UnitDelay",
     "build_pipeline",
-    "build_pipeline_signal_graph",
     "build_tick_dag",
     "compile_pipeline",
     "deserialize_model",
@@ -52,8 +49,9 @@ __all__ = [
     "expanded_graph",
     "export_node_schema",
     "load_pipeline",
-    "resolve_graph",
+    "resolve_pipeline",
     "save_model",
     "serialize_model",
+    "slice_domain",
     "slice_unit",
 ]

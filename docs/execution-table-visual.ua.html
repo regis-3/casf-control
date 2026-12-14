@@ -182,7 +182,7 @@
     <div class="map-branches">
       <section class="map-branch" aria-label="Шлях виконання в Python">
         <h3>Python</h3>
-        <p><code>TableExecutor</code> бере інструкцію з таблиці і викликає <code>node.step()</code>.</p>
+        <p><code>TableExecutor</code> читає рядки домену й виконує дії над вузлами та каналами.</p>
         <div class="map-card map-state">
           <strong><code>ExecutionSession</code></strong>
           <p>Тримає значення сигналів, живі CDC, номер такту й знімки. У знімку лежить копія стану PID для відкату.</p>
@@ -191,7 +191,7 @@
       <section class="map-branch" aria-label="Шлях виконання в C">
         <h3>C</h3>
         <div class="map-card map-wire">
-          <p>План → таблиці C через Jinja <strong>або</strong> байти <code>.csn</code> v4 → <code>CsExecutionPlan</code>. У <code>.csn</code> записані інструкції, номери слотів, параметри й початковий стан.</p>
+          <p>План → таблиці C через Jinja <strong>або</strong> типізовані байти <code>.csn</code> v5 → <code>CsExecutionPlan</code>. У <code>.csn</code> записані прив’язки вузлів і каналів, типи слотів, параметри й початковий стан.</p>
         </div>
         <div class="map-card map-state">
           <strong><code>CsExecutionSession</code></strong>

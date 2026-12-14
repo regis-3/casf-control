@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..models.ports import SignalValue
+
 
 @dataclass(frozen=True)
 class SlotGroup:
@@ -16,6 +18,7 @@ class CNodeType:
     struct: str
     descriptor: str
     param_prefix: str = ""
+    sample_type: str = "CS_VALUE_F32"
 
 
 @dataclass(frozen=True)
@@ -34,7 +37,6 @@ class InitialValue:
 @dataclass(frozen=True)
 class OperatorRow:
     path: str
-    id: str
     node: CNode
     inputs: tuple[int, ...]
     output: int
@@ -44,6 +46,7 @@ class OperatorRow:
 class DomainRow:
     name: str
     rows: SlotGroup
+    tick_rows: SlotGroup
     default_dt: float | None
     min_dt: float
     max_dt: float
@@ -51,21 +54,28 @@ class DomainRow:
 
 @dataclass(frozen=True)
 class ChannelRow:
-    path: str
+    link_id: str
     mode: str
     src_slot: int
     dst_slot: int
-    producer_domain: int
-    consumer_domain: int
+    from_domain: int
+    to_domain: int
     fifo_offset: int
     fifo_capacity: int
-    init: float
+    init: SignalValue
+
+
+@dataclass(frozen=True)
+class TickRow:
+    kind: str
+    index: int
 
 
 @dataclass(frozen=True)
 class CLayout:
     rows: list[OperatorRow]
     domain_rows: list[int]
+    tick_rows: list[TickRow]
     domains: list[DomainRow]
     config: list[InitialValue]
     node_initial_state: list[InitialValue]
@@ -74,3 +84,4 @@ class CLayout:
     channels: list[ChannelRow]
     fifo_size: int
     signal_names: tuple[str, ...]
+    slot_types: tuple[str, ...]

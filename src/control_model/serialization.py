@@ -12,10 +12,10 @@ from typing import Any
 
 from .builder import build_pipeline
 from .models.build import TypeLookup
-from .export import collect_struct_types, operator_config
+from .export import operator_config
 from .models.schema import BoundaryCdc, CdcSpec, NodeSpec
 from .nodes import Node, Pipeline
-from .partition import slice_unit
+from .resolver import collect_struct_types
 from .schema_format import parse_json
 
 MODEL_FORMAT = "casf-model"
@@ -50,6 +50,8 @@ def _encode(node: Node) -> dict[str, Any]:
         result["domain"] = node.domain
     if node.unit is not None:
         result["unit"] = node.unit
+    if node.labels:
+        result["labels"] = list(node.labels)
     return result
 
 
@@ -58,7 +60,7 @@ def serialize_model(model: Pipeline) -> str:
     if not isinstance(model, Pipeline) or model.parent is not None:
         raise ValueError("Only a root Pipeline can be serialized")
     contents = _encode(model)
-    types = collect_struct_types(model)
+    types = collect_struct_types(model.walk())
     if types:
         contents["types"] = {name: dict(dtype.fields) for name, dtype in types.items()}
     document = {"format": MODEL_FORMAT, "version": MODEL_VERSION, "model": contents}
@@ -68,12 +70,11 @@ def serialize_model(model: Pipeline) -> str:
                       separators=(",", ":"), allow_nan=False)
 
 
-def deserialize_model(text: str | bytes, *, resolve_type: TypeLookup,
-                      target_unit: str | None = None) -> Pipeline:
+def deserialize_model(text: str | bytes, *, resolve_type: TypeLookup) -> Pipeline:
     """Create independent node instances from a portable model document."""
     if isinstance(text, bytes):
         text = text.decode("utf-8")
-    return _decode_document(parse_json(text, "model document"), resolve_type, target_unit)
+    return _decode_document(parse_json(text, "model document"), resolve_type)
 
 
 def _decode_boundary(item: Any, model: Pipeline) -> BoundaryCdc:
@@ -91,8 +92,7 @@ def _decode_boundary(item: Any, model: Pipeline) -> BoundaryCdc:
     )
 
 
-def _decode_document(document: dict[str, Any], resolve_type: TypeLookup,
-                     target_unit: str | None) -> Pipeline:
+def _decode_document(document: dict[str, Any], resolve_type: TypeLookup) -> Pipeline:
     if document.keys() - {"boundary_cdc"} != {"format", "version", "model"}:
         raise ValueError("Model document requires format, version, and model")
     if document["format"] != MODEL_FORMAT or type(document["version"]) is not int or document["version"] != MODEL_VERSION:
@@ -105,8 +105,6 @@ def _decode_document(document: dict[str, Any], resolve_type: TypeLookup,
     if not isinstance(entries, list):
         raise ValueError("boundary_cdc must be an array")
     model.boundary_cdc = tuple(_decode_boundary(item, model) for item in entries)
-    if target_unit is not None:
-        return slice_unit(model, target_unit)
     return model
 
 

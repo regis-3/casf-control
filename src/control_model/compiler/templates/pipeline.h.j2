@@ -5,10 +5,10 @@
 #ifndef {{ prefix }}_PIPELINE_H
 #define {{ prefix }}_PIPELINE_H
 
-#include "runtime/cs_pipeline.h"
+#include "c_runtime/cs_runtime.h"
 
 #if CS_C_ARTIFACT_VERSION != {{ artifact_version }}u
-#error "Generated model requires a matching cs_pipeline runtime"
+#error "Generated model requires a matching c_runtime"
 #endif
 
 {% for name, value in constants.items() %}
@@ -24,5 +24,7 @@ bool {{ symbol }}_step_io(uint32_t domain, float dt, bool has_dt,
 uint32_t {{ symbol }}_tick(void);
 CsTickFault {{ symbol }}_last_fault(void);
 bool {{ symbol }}_read_signal(const char *name, float *value);
+bool {{ symbol }}_read_value(const char *name, CsValue *value);
+bool {{ symbol }}_write_input(uint32_t slot, CsValue value);
 
 #endif

@@ -8,16 +8,33 @@ import unittest
 from pathlib import Path
 
 from control_model import (Adder, Clamp, ExecutionSession, Gain, Integrator,
-                           PID, Pipeline, Subtractor, TableExecutor, UnitDelay,
-                           deserialize_model, expanded_graph, export_node_schema, load_pipeline, serialize_model)
+                           PID, Pipeline, Subtractor, UnitDelay,
+                           deserialize_model, expanded_graph, export_node_schema, load_pipeline, serialize_model,
+                           slice_unit)
+from control_model.cdc import create_channel
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 TYPES = {cls.type_name: cls for cls in (Adder, Clamp, Gain, Integrator, PID, Subtractor, UnitDelay)}
 
 
+class ValuePayload(ctypes.Union):
+    _fields_ = [("f32", ctypes.c_float), ("storage", ctypes.c_uint32 * 2)]
+
+
+class CValue(ctypes.Structure):
+    _fields_ = [("kind", ctypes.c_int), ("payload", ValuePayload)]
+
+
 class PortValue(ctypes.Structure):
-    _fields_ = [("slot", ctypes.c_uint32), ("value", ctypes.c_float)]
+    _fields_ = [("slot", ctypes.c_uint32), ("sample", CValue)]
+
+    def __init__(self, slot, value):
+        super().__init__(slot, CValue(1, ValuePayload(f32=value)))
+
+    @property
+    def value(self):
+        return self.sample.payload.f32
 
 
 class ConfigLoadingTests(unittest.TestCase):
@@ -26,7 +43,9 @@ class ConfigLoadingTests(unittest.TestCase):
         self.addCleanup(build.cleanup)
         header, source = session.export_c(build.name, "cs_test")
         library = Path(build.name, "model.so")
-        runtime = sorted((source.parent / "runtime").glob("*.c"))
+        runtime = sorted((source.parent / "c_runtime").glob("*.c"))
+        if harness is None:
+            runtime = [path for path in runtime if path.name != "cs_node_schema.c"]
         sources = [source]
         if harness is not None:
             extra = source.parent / "firmware.c"
@@ -56,9 +75,8 @@ class ConfigLoadingTests(unittest.TestCase):
         self.assertEqual({node["path"] for node in graph["nodes"]},
                          {"EnergyMeter", "EnergyMeter.accumulate", "EnergyMeter.to_kj"})
         session = ExecutionSession(model)
-        table = TableExecutor(session)
-        self.assertAlmostEqual(table.step({"power_w": 100.0}, 0.1)["energy_j"], 10.0)
-        self.assertAlmostEqual(table.step({"power_w": 100.0}, 0.1)["energy_kj"], 0.02)
+        self.assertAlmostEqual(session.step({"power_w": 100.0}, 0.1)["energy_j"], 10.0)
+        self.assertAlmostEqual(session.step({"power_w": 100.0}, 0.1)["energy_kj"], 0.02)
         self.assertAlmostEqual(model.children["accumulate"].value, 20.0)
         session.rewind(1)
         self.assertAlmostEqual(model.children["accumulate"].value, 10.0)
@@ -73,14 +91,24 @@ class ConfigLoadingTests(unittest.TestCase):
         self.assertEqual(len([link for link in graph["links"] if link["cdc"]]), 4)
         self.assertEqual(model.children["controller"].unit, "controller_mcu")
 
+        slices = [slice_unit(model, unit).start() for unit in ("controller_mcu", "sil_environment")]
+        local = {domain: part for part in slices for domain in part.table.domains}
+        incoming, outgoing = {}, {}
+        for part in slices:
+            for edge in part.pipeline.boundary_cdc:
+                ends = incoming if edge.direction == "input" else outgoing
+                ends[edge.source, edge.destination] = edge
+        self.assertEqual(incoming.keys(), outgoing.keys())
+        channels = {key: create_channel(edge.config, edge.dtype, str(key)) for key, edge in incoming.items()}
+        split_outputs = {}
+
         session = ExecutionSession(model)
-        table = TableExecutor(session)
 
         c_model, constants = self._compile_c(session, r"""
-#include "runtime/cs_nodes.h"
-#include "runtime/cs_schema_session.h"
+#include "c_runtime/cs_runtime.h"
+#include "c_runtime/cs_node_schema.h"
 
-#define TARGET(value, descriptor) { .node = (CsNode *)&value, .type = &descriptor, .size = sizeof value }
+#define TARGET(value, descriptor) { .node = (CsNode *)&value, .schema = &descriptor, .size = sizeof value }
 
 static CsGain command, heat, loss;
 static CsNode error, ambient_delta, net_heat;
@@ -93,23 +121,24 @@ static CsInstruction instructions[11];
 static uint32_t domain_rows[11], inputs[2], outputs[4];
 static CsDomainDesc domains[4];
 static const char *names[17];
-static float pool[17], pending_pool[17];
+static CsValue pool[17], pending_pool[17];
+static CsValueType slot_types[17];
 static CsCdcDesc channels[4];
 static CsCdcState states[4], pending_states[4];
 
 bool load_spi_schema(const uint8_t *data, size_t bytes) {
     const CsNodeTarget targets[] = {
-        TARGET(command, cs_gain_type),
-        TARGET(error, cs_subtractor_type), TARGET(pid, cs_pid_type), TARGET(limit, cs_clamp_type),
-        TARGET(sample, cs_unit_delay_type),
-        TARGET(ambient_delta, cs_subtractor_type), TARGET(heat, cs_gain_type),
-        TARGET(loss, cs_gain_type), TARGET(net_heat, cs_subtractor_type),
-        TARGET(temperature_state, cs_integrator_type), TARGET(held_temperature, cs_unit_delay_type),
+        TARGET(command, CsGainSchema),
+        TARGET(error, CsSubtractorSchema), TARGET(pid, CsPidSchema), TARGET(limit, CsClampSchema),
+        TARGET(sample, CsUnitDelaySchema),
+        TARGET(ambient_delta, CsSubtractorSchema), TARGET(heat, CsGainSchema),
+        TARGET(loss, CsGainSchema), TARGET(net_heat, CsSubtractorSchema),
+        TARGET(temperature_state, CsIntegratorSchema), TARGET(held_temperature, CsUnitDelaySchema),
     };
     const CsSchemaStorage storage = {
         .instructions = instructions, .domain_rows = domain_rows, .instruction_capacity = 11,
         .domains = domains, .domain_capacity = 4,
-        .signal_names = names, .pool = pool, .pending_pool = pending_pool, .slot_capacity = 17,
+        .signal_names = names, .slot_types = slot_types, .pool = pool, .pending_pool = pending_pool, .slot_capacity = 17,
         .input_slots = inputs, .input_capacity = 2, .output_slots = outputs, .output_capacity = 4,
         .channels = channels, .states = states, .pending_states = pending_states, .channel_capacity = 4,
     };
@@ -130,7 +159,7 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
         self.assertEqual(constants["CDC_COUNT"], 4)
         with tempfile.TemporaryDirectory() as directory:
             payload = export_node_schema(model, Path(directory, "thermal.csn")).read_bytes()
-        self.assertEqual(payload[:4], b"CSN\x04")
+        self.assertEqual(payload[:4], b"CSN\x05")
         data = ctypes.create_string_buffer(payload)
         c_model.load_spi_schema.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
         c_model.load_spi_schema.restype = ctypes.c_bool
@@ -140,7 +169,19 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
         c_model.run_spi_model.restype = ctypes.c_bool
 
         def step(domain, inputs):
-            frame = table.step(inputs, domain=domain)
+            frame = session.step(inputs, domain=domain)
+            for key, edge in outgoing.items():
+                if edge.producer_domain == domain:
+                    channels[key].commit()
+            part = local[domain]
+            adapted = {**inputs, **{edge.port: channels[key].read() for key, edge in incoming.items()
+                                   if edge.consumer_domain == domain}}
+            result = part.step(adapted, domain=domain)
+            for key, edge in outgoing.items():
+                if edge.producer_domain == domain:
+                    channels[key].write(result[edge.port])
+            split_outputs.update({name: value for name, value in result.items() if name in model.output_ports})
+            self.assertEqual(split_outputs, frame, (tick, domain))
             names = tuple(frame)
             c_inputs = (PortValue * len(inputs))(*(
                 PortValue(constants[f"IN_{name.upper()}"], value) for name, value in inputs.items()
@@ -203,7 +244,6 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
         model.expose("raw", "reader.out")
         model.expose("filtered", "result.out")
         session = ExecutionSession(model)
-        table = TableExecutor(session)
         c_model, constants = self._compile_c(session)
 
         class Fault(ctypes.Structure):
@@ -229,25 +269,25 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
 
         self.assertEqual(c_step("consumer", {}), (False, (-123.0, -123.0)))
         with self.assertRaises(ValueError):
-            table.step({}, domain="consumer")
+            session.step({}, domain="consumer")
         self.assertEqual(c_step("consumer", {"bias": 0.0}), (True, (0.0, 0.0)))
-        self.assertEqual(table.step({"bias": 0.0}, domain="consumer"), {"raw": 0.0, "filtered": 0.0})
+        self.assertEqual(session.step({"bias": 0.0}, domain="consumer"), {"raw": 0.0, "filtered": 0.0})
         for sample in (2e38, 4.0):
             self.assertTrue(c_step("producer", {"sample": sample})[0])
-            table.step({"sample": sample}, domain="producer")
+            session.step({"sample": sample}, domain="producer")
 
         saved = session.snapshot()
         for dt in (-1.0, float("nan"), float("inf")):
             self.assertEqual(c_step("consumer", {}, dt=dt), (False, (-123.0, -123.0)))
             with self.assertRaises(ValueError):
-                table.step({}, dt, domain="consumer")
+                session.step({}, dt, domain="consumer")
 
         self.assertEqual(c_step("consumer", {"bias": 3e38}), (False, (-123.0, -123.0)))
         fault = c_model.cs_test_last_fault()
         self.assertEqual((fault.domain, fault.node, fault.signal),
                          (b"consumer", b"filter.result", b"filter.result.out"))
         with self.assertRaises(ValueError):
-            table.step({"bias": 3e38}, domain="consumer")
+            session.step({"bias": 3e38}, domain="consumer")
         self.assertEqual(session.snapshot(), saved)
         self.assertEqual(c_model.cs_test_tick(), session.tick)
         value = ctypes.c_float(-1.0)
@@ -257,7 +297,7 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
         self.assertEqual(value.value, 0.0)
 
         for dt, expected_raw in ((None, ctypes.c_float(2e38).value), (0.125, 4.0)):
-            expected = table.step({}, dt, domain="consumer")
+            expected = session.step({}, dt, domain="consumer")
             self.assertEqual(expected["raw"], expected_raw)
             self.assertEqual(c_step("consumer", {}, dt=dt), (True, (expected_raw, expected["filtered"])))
         self.assertEqual(c_model.cs_test_tick(), session.tick)
@@ -269,7 +309,7 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
         model.add(Gain("amp", k=2.0), inputs={"in": "pid.out"})
         model.expose("command", "amp.out")
         restored = deserialize_model(serialize_model(model), resolve_type=TYPES.get)
-        table = TableExecutor(ExecutionSession(restored))
+        session = ExecutionSession(restored)
         c_model, constants = self._compile_c(ExecutionSession(model))
 
         class Params(ctypes.Structure):
@@ -297,7 +337,7 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
                 if error == -1:
                     # PID computes a pending state, then Gain overflows.
                     self.assertFalse(c_command(2e38, 2.0)[0])
-                self.assertEqual(table.step({"error": error}, dt)["command"], 2 * expected)
+                self.assertEqual(session.step({"error": error}, dt)["command"], 2 * expected)
                 self.assertEqual(c_command(error, dt), (True, 2 * expected))
                 self.assertEqual(c_pid(error, dt, ctypes.byref(params), ctypes.byref(state)), expected)
                 self.assertEqual(restored.children["pid"].snapshot(), {
@@ -327,7 +367,7 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
         paths = {item["path"] for item in expanded_graph(model)["nodes"]}
         self.assertIn("Root.controller.i", paths)
         session = ExecutionSession(model)
-        self.assertAlmostEqual(TableExecutor(session).step({"error": 2.0}, 0.1)["command"], 4.1, places=6)
+        self.assertAlmostEqual(session.step({"error": 2.0}, 0.1)["command"], 4.1, places=6)
 
 
 if __name__ == "__main__":

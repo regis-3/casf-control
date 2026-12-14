@@ -14,7 +14,7 @@ from .models.ports import StructType, is_name
 from .models.schema import CdcSpec, Link, NodeSpec
 
 _NODE_FIELDS = {
-    "id", "type", "types", "domain", "unit", "params", "state_init",
+    "id", "type", "types", "domain", "unit", "params", "state_init", "labels",
     "in", "out", "ports", "nodes", "children", "links", "domains",
 }
 
@@ -84,23 +84,48 @@ def _domains(value: Any, label: str) -> dict[str, Any]:
     return deepcopy(domains)
 
 
-def _link(raw: Any, label: str) -> Link:
-    item = _object(raw, label, {"from", "to", "cdc", "interface", "delay", "init"})
-    for field in ("from", "to"):
-        if not isinstance(item.get(field), str) or not item[field]:
-            raise ValueError(f"{label}.{field} must be a non-empty endpoint")
+def _expand_link_endpoint(value: object, label: str) -> tuple[str, ...]:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{label} must be a non-empty endpoint")
+    prefix, marker, group = value.partition(".[")
+    if not marker:
+        return (value,)
+    if not prefix or not group.endswith("]"):
+        raise ValueError(f"{label} must be an endpoint of the form node.[port, ...]")
+    ports = tuple(port.strip() for port in group[:-1].split(","))
+    if any(not is_name(port) or port == "*" or "[" in port or "]" in port for port in ports):
+        raise ValueError(f"{label} contains an invalid port name in the group")
+    return tuple(f"{prefix}.{port}" for port in ports)
+
+
+def _links(raw: Any, label: str) -> tuple[Link, ...]:
+    item = _object(raw, label, {"id", "from", "to", "cdc", "interface", "delay", "init", "boundary"})
+    sources = _expand_link_endpoint(item.get("from"), f"{label}.from")
+    destinations = _expand_link_endpoint(item.get("to"), f"{label}.to")
+    if len(sources) != len(destinations):
+        raise ValueError(f"{label} must have the same number of source and destination ports")
     cdc_forms = item.keys() & {"cdc", "interface", "delay"}
     if len(cdc_forms) > 1:
         raise ValueError(f"{label} must use only one CDC form")
     form = next(iter(cdc_forms), None)
     if "init" in item and form != "delay":
         raise ValueError(f"{label}.init requires delay")
+    boundary = item.get("boundary")
+    if "boundary" in item and boundary is None:
+        raise ValueError(f"{label}.boundary must be 'unit' or 'model'")
+    link_id = item.get("id")
+    if "id" in item and (not isinstance(link_id, str) or not link_id.strip()):
+        raise ValueError(f"{label}.id must be a nonempty string")
 
     try:
         cdc = _link_cdc(item, form) if form is not None else None
+        return tuple(
+            Link(source, destination, cdc, boundary=boundary,
+                 link_id=f"{link_id}:{index}" if link_id is not None and len(sources) > 1 else link_id)
+            for index, (source, destination) in enumerate(zip(sources, destinations))
+        )
     except ValueError as exc:
         raise ValueError(f"{label}: {exc}") from exc
-    return Link(item["from"], item["to"], cdc)
 
 
 def _link_cdc(item: dict[str, Any], form: str) -> CdcSpec | None:
@@ -166,6 +191,7 @@ def _node(item: dict[str, Any], label: str, spec_type: type[NodeSpec]) -> NodeSp
         type=item.get("type"),
         domain=item.get("domain"),
         unit=item.get("unit"),
+        labels=item.get("labels", ()),
         inputs=_ports(ports.get("in", {}), f"{label}.in"),
         outputs=_ports(ports.get("out", {}), f"{label}.out"),
         params=_fields(item.get("params", {}), f"{label}.params"),
@@ -174,7 +200,11 @@ def _node(item: dict[str, Any], label: str, spec_type: type[NodeSpec]) -> NodeSp
         types={name: StructType(name, fields)
                for name, fields in _object(item.get("types", {}), f"{label}.types").items()},
         nodes=_children(item, label, spec_type),
-        links=tuple(_link(link, f"{label}.links[{i}]") for i, link in enumerate(links)),
+        links=tuple(
+            link
+            for index, raw_link in enumerate(links)
+            for link in _links(raw_link, f"{label}.links[{index}]")
+        ),
     )
 
 
