@@ -19,7 +19,15 @@ from ..export import operator_config
 from ..models.execution import CdcInstruction, ExecutionTable, Instruction
 from ..models.ports import PortType, SignalValue, StructType, initial_value, validate_value
 from ..numeric import finite_f32
-from ..operators import PID, Adder, Clamp, Gain, Integrator, Relay, Subtractor, UnitDelay
+from ..operators import (PID, Absolute, Adder, ArcCosine, ArcSine, ArcTangent,
+                         BooleanAnd, BooleanNot, BooleanOr,
+                         InverseHyperbolicCosine, InverseHyperbolicSine, InverseHyperbolicTangent,
+                         Atan2, Ceil, Clamp, Cosine, Divide, Equal, Exponential, Floor,
+                         Gain, HyperbolicCosine, HyperbolicSine, HyperbolicTangent,
+                         GreaterThan, GreaterThanOrEqual, Integrator, LessThan, LessThanOrEqual,
+                         Log10, Maximum, Minimum, Modulo, Multiplexer, Multiply,
+                         NaturalLog, Negate, NotEqual, Power, Relay, Sign, Sine, SquareRoot,
+                         Subtractor, Tangent, UnitDelay)
 from .node_schema import _type_id, encode_sample
 from .models import (
     CLayout,
@@ -52,6 +60,54 @@ _NODE_TYPES = {
     Subtractor: CNodeType("CsNode", "CsSubtractorType"),
     UnitDelay: CNodeType("CsUnitDelay", "CsUnitDelayType"),
     Relay: CNodeType("CsNode", "CsRelayType", sample_type=None),
+    Multiply: CNodeType("CsNode", "CsMultiplyType"),
+    Divide: CNodeType("CsNode", "CsDivideType"),
+    Modulo: CNodeType("CsNode", "CsModuloType"),
+    Power: CNodeType("CsNode", "CsPowerType"),
+    Minimum: CNodeType("CsNode", "CsMinimumType"),
+    Maximum: CNodeType("CsNode", "CsMaximumType"),
+    Atan2: CNodeType("CsNode", "CsAtan2Type"),
+    Negate: CNodeType("CsNode", "CsNegateType"),
+    Absolute: CNodeType("CsNode", "CsAbsoluteType"),
+    SquareRoot: CNodeType("CsNode", "CsSquareRootType"),
+    Exponential: CNodeType("CsNode", "CsExponentialType"),
+    NaturalLog: CNodeType("CsNode", "CsNaturalLogType"),
+    Log10: CNodeType("CsNode", "CsLog10Type"),
+    Sine: CNodeType("CsNode", "CsSineType"),
+    Cosine: CNodeType("CsNode", "CsCosineType"),
+    Tangent: CNodeType("CsNode", "CsTangentType"),
+    ArcSine: CNodeType("CsNode", "CsArcSineType"),
+    ArcCosine: CNodeType("CsNode", "CsArcCosineType"),
+    ArcTangent: CNodeType("CsNode", "CsArcTangentType"),
+    HyperbolicSine: CNodeType("CsNode", "CsHyperbolicSineType"),
+    HyperbolicCosine: CNodeType("CsNode", "CsHyperbolicCosineType"),
+    HyperbolicTangent: CNodeType("CsNode", "CsHyperbolicTangentType"),
+    InverseHyperbolicSine: CNodeType("CsNode", "CsInverseHyperbolicSineType"),
+    InverseHyperbolicCosine: CNodeType("CsNode", "CsInverseHyperbolicCosineType"),
+    InverseHyperbolicTangent: CNodeType("CsNode", "CsInverseHyperbolicTangentType"),
+    Floor: CNodeType("CsNode", "CsFloorType"),
+    Ceil: CNodeType("CsNode", "CsCeilType"),
+    Sign: CNodeType("CsNode", "CsSignType"),
+    Multiplexer: CNodeType("CsNode", "CsMultiplexerType", sample_type=None,
+                           input_types=("f32", "f32", "bool"), output_type="f32"),
+    LessThan: CNodeType("CsNode", "CsLessThanType", sample_type=None,
+                        input_types=("f32", "f32"), output_type="bool"),
+    LessThanOrEqual: CNodeType("CsNode", "CsLessThanOrEqualType", sample_type=None,
+                               input_types=("f32", "f32"), output_type="bool"),
+    Equal: CNodeType("CsNode", "CsEqualType", sample_type=None,
+                     input_types=("f32", "f32"), output_type="bool"),
+    NotEqual: CNodeType("CsNode", "CsNotEqualType", sample_type=None,
+                        input_types=("f32", "f32"), output_type="bool"),
+    GreaterThan: CNodeType("CsNode", "CsGreaterThanType", sample_type=None,
+                           input_types=("f32", "f32"), output_type="bool"),
+    GreaterThanOrEqual: CNodeType("CsNode", "CsGreaterThanOrEqualType", sample_type=None,
+                                  input_types=("f32", "f32"), output_type="bool"),
+    BooleanAnd: CNodeType("CsNode", "CsBooleanAndType", sample_type=None,
+                          input_types=("bool", "bool"), output_type="bool"),
+    BooleanOr: CNodeType("CsNode", "CsBooleanOrType", sample_type=None,
+                         input_types=("bool", "bool"), output_type="bool"),
+    BooleanNot: CNodeType("CsNode", "CsBooleanNotType", sample_type=None,
+                          input_types=("bool",), output_type="bool"),
 }
 
 
@@ -76,10 +132,17 @@ def _layout(plan: ExecutionTable) -> CLayout:
         node_type = _NODE_TYPES.get(type(node))
         if isinstance(node, Relay) and type(node).step is Relay.step:
             node_type = _NODE_TYPES[Relay]
-        if node_type is None or not 1 <= len(call.inputs) <= 2 or len(call.outputs) != 1:
+        if node_type is None or not 1 <= len(call.inputs) <= 3 or len(call.outputs) != 1:
             raise ValueError(f"No C implementation for {call.path} ({node.type_name})")
-        sample_type = node_type.sample_type or slot_types[call.outputs[0]]
-        if any(slot_types[slot] != sample_type for slot in (*call.inputs, *call.outputs)):
+        shared_type = node_type.sample_type or node_type.output_type or slot_types[call.outputs[0]]
+        expected_inputs = node_type.input_types or tuple(shared_type for _ in call.inputs)
+        expected_output = node_type.output_type or node_type.sample_type or slot_types[call.outputs[0]]
+        if (len(expected_inputs) != len(call.inputs) or
+                any(expected is not None and slot_types[slot] != expected
+                    for slot, expected in zip(call.inputs, expected_inputs)) or
+                slot_types[call.outputs[0]] != expected_output or
+                (node_type.sample_type is not None and any(
+                    slot_types[slot] != node_type.sample_type for slot in (*call.inputs, *call.outputs)))):
             raise ValueError(f"Port types do not match the C operator at {call.path}")
         native = CNode(f"node_{len(rows)}", node_type)
         params, state = operator_config(node)

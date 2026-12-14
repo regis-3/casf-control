@@ -20,6 +20,8 @@ typedef struct {
     CsValue (*step)(CsNode *node, const CsValue *inputs, float dt);
     void (*commit)(CsNode *node);
     CsValue (*previous_output)(const CsNode *node); /* Publishes a delay before evaluation. */
+    const CsValueType *input_types; /* Optional per-input contracts. */
+    CsValueType output_type; /* Optional output contract, independent of sample_type. */
 } CsNodeType;
 
 struct CsNode {

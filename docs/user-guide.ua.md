@@ -50,6 +50,22 @@ assert session.read_signal("PidGainController.pid.out") == 1.25
 
 `python3 examples/pid_gain.py` зберігає знімок після першого такту й повторює другий. Команди дорівнюють `2.50` і `1.25`. Перевизначення параметрів, групи портів і структуровані зразки описані у [форматах моделі](model-serialization.ua.md). [JSON прикладу](../config/examples/pid_gain/controller.json).
 
+## Вбудовані скалярні операції
+
+Окрім `Gain`, `Adder`, `Subtractor`, `Clamp`, `Multiplexer`, `Integrator`, `PID` та `UnitDelay`, пакет надає такі оператори `f32`:
+
+| Група | Оператори |
+| --- | --- |
+| Арифметика | `Multiply`, `Divide`, `Modulo`, `Power`, `Minimum`, `Maximum` |
+| Унарні | `Negate`, `Absolute`, `Sign`, `Floor`, `Ceil` |
+| Корені й логарифми | `SquareRoot`, `Exponential`, `NaturalLog`, `Log10` |
+| Тригонометрія | `Sine`, `Cosine`, `Tangent`, `ArcSine`, `ArcCosine`, `ArcTangent`, `Atan2` |
+| Гіперболічні | `HyperbolicSine`, `HyperbolicCosine`, `HyperbolicTangent`, `InverseHyperbolicSine`, `InverseHyperbolicCosine`, `InverseHyperbolicTangent` |
+| Порівняння (входи `f32`, вихід `bool`) | `LessThan`, `LessThanOrEqual`, `Equal`, `NotEqual`, `GreaterThan`, `GreaterThanOrEqual` |
+| Булева логіка | `BooleanAnd`, `BooleanOr`, `BooleanNot` |
+
+Помилки області визначення, ділення на нуль і нечислові результати зривають такт. Тригонометричні функції приймають радіани й повертають радіани для обернених функцій. Ці безстанові оператори та три-входовий `Multiplexer` доступні в Python і переносному C-рантаймі.
+
 ## 3. Запустіть домени з різною частотою
 
 Домен — це група операцій, яка просувається на один такт за виклик. Щоб виконати такт `slow`, викличте `step(domain="slow")`. Вузол може успадкувати домен від композита. Якщо в корені оголошено один домен, він слугує типовим. Вузли без вибраного домену входять до безіменної групи, яку викликає `step()` без аргументу `domain`. Якщо активних груп кілька і всі мають імена, передайте ім’я явно.

@@ -66,5 +66,45 @@ extern const CsNodeType CsAdderType;
 extern const CsNodeType CsIntegratorType;
 extern const CsNodeType CsUnitDelayType;
 extern const CsNodeType CsRelayType;
+#define CS_DECLARE_MATH_TYPE(name) extern const CsNodeType Cs##name##Type
+CS_DECLARE_MATH_TYPE(Multiply);
+CS_DECLARE_MATH_TYPE(Divide);
+CS_DECLARE_MATH_TYPE(Modulo);
+CS_DECLARE_MATH_TYPE(Power);
+CS_DECLARE_MATH_TYPE(Minimum);
+CS_DECLARE_MATH_TYPE(Maximum);
+CS_DECLARE_MATH_TYPE(Atan2);
+CS_DECLARE_MATH_TYPE(Negate);
+CS_DECLARE_MATH_TYPE(Absolute);
+CS_DECLARE_MATH_TYPE(SquareRoot);
+CS_DECLARE_MATH_TYPE(Exponential);
+CS_DECLARE_MATH_TYPE(NaturalLog);
+CS_DECLARE_MATH_TYPE(Log10);
+CS_DECLARE_MATH_TYPE(Sine);
+CS_DECLARE_MATH_TYPE(Cosine);
+CS_DECLARE_MATH_TYPE(Tangent);
+CS_DECLARE_MATH_TYPE(ArcSine);
+CS_DECLARE_MATH_TYPE(ArcCosine);
+CS_DECLARE_MATH_TYPE(ArcTangent);
+CS_DECLARE_MATH_TYPE(HyperbolicSine);
+CS_DECLARE_MATH_TYPE(HyperbolicCosine);
+CS_DECLARE_MATH_TYPE(HyperbolicTangent);
+CS_DECLARE_MATH_TYPE(InverseHyperbolicSine);
+CS_DECLARE_MATH_TYPE(InverseHyperbolicCosine);
+CS_DECLARE_MATH_TYPE(InverseHyperbolicTangent);
+CS_DECLARE_MATH_TYPE(Floor);
+CS_DECLARE_MATH_TYPE(Ceil);
+CS_DECLARE_MATH_TYPE(Sign);
+#undef CS_DECLARE_MATH_TYPE
+extern const CsNodeType CsMultiplexerType;
+extern const CsNodeType CsLessThanType;
+extern const CsNodeType CsLessThanOrEqualType;
+extern const CsNodeType CsEqualType;
+extern const CsNodeType CsNotEqualType;
+extern const CsNodeType CsGreaterThanType;
+extern const CsNodeType CsGreaterThanOrEqualType;
+extern const CsNodeType CsBooleanAndType;
+extern const CsNodeType CsBooleanOrType;
+extern const CsNodeType CsBooleanNotType;
 
 #endif /* CS_OPERATORS_H */

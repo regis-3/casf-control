@@ -106,6 +106,123 @@ static CsValue relay_step(CsNode *node, const CsValue *inputs, float dt) {
     return inputs[0];
 }
 
+static CsValue math_result(float value) {
+    return cs_f32(isfinite(value) ? value : NAN);
+}
+
+#define CS_UNARY_MATH(name, function) \
+    static CsValue name##_step(CsNode *node, const CsValue *inputs, float dt) { \
+        (void)node; (void)dt; \
+        return math_result(function(inputs[0].as.f32)); \
+    } \
+    const CsNodeType Cs##name##Type = { \
+        .sample_type = CS_VALUE_F32, .input_count = 1, .step = name##_step, \
+    }
+
+#define CS_BINARY_MATH(name, function) \
+    static CsValue name##_step(CsNode *node, const CsValue *inputs, float dt) { \
+        (void)node; (void)dt; \
+        return math_result(function(inputs[0].as.f32, inputs[1].as.f32)); \
+    } \
+    const CsNodeType Cs##name##Type = { \
+        .sample_type = CS_VALUE_F32, .input_count = 2, .step = name##_step, \
+    }
+
+static float cs_op_multiply(float left, float right) { return left * right; }
+static float cs_op_divide(float left, float right) { return left / right; }
+static float cs_op_minimum(float left, float right) { return fminf(left, right); }
+static float cs_op_maximum(float left, float right) { return fmaxf(left, right); }
+
+CS_BINARY_MATH(Multiply, cs_op_multiply);
+CS_BINARY_MATH(Divide, cs_op_divide);
+CS_BINARY_MATH(Modulo, fmodf);
+CS_BINARY_MATH(Power, powf);
+CS_BINARY_MATH(Minimum, cs_op_minimum);
+CS_BINARY_MATH(Maximum, cs_op_maximum);
+CS_BINARY_MATH(Atan2, atan2f);
+CS_UNARY_MATH(Negate, -);
+CS_UNARY_MATH(Absolute, fabsf);
+CS_UNARY_MATH(SquareRoot, sqrtf);
+CS_UNARY_MATH(Exponential, expf);
+CS_UNARY_MATH(NaturalLog, logf);
+CS_UNARY_MATH(Log10, log10f);
+CS_UNARY_MATH(Sine, sinf);
+CS_UNARY_MATH(Cosine, cosf);
+CS_UNARY_MATH(Tangent, tanf);
+CS_UNARY_MATH(ArcSine, asinf);
+CS_UNARY_MATH(ArcCosine, acosf);
+CS_UNARY_MATH(ArcTangent, atanf);
+CS_UNARY_MATH(HyperbolicSine, sinhf);
+CS_UNARY_MATH(HyperbolicCosine, coshf);
+CS_UNARY_MATH(HyperbolicTangent, tanhf);
+CS_UNARY_MATH(InverseHyperbolicSine, asinhf);
+CS_UNARY_MATH(InverseHyperbolicCosine, acoshf);
+CS_UNARY_MATH(InverseHyperbolicTangent, atanhf);
+CS_UNARY_MATH(Floor, floorf);
+CS_UNARY_MATH(Ceil, ceilf);
+static float cs_op_sign(float value) { return (value > 0.0f) - (value < 0.0f); }
+CS_UNARY_MATH(Sign, cs_op_sign);
+
+#undef CS_UNARY_MATH
+#undef CS_BINARY_MATH
+
+static const CsValueType multiplexer_inputs[] = {CS_VALUE_F32, CS_VALUE_F32, CS_VALUE_BOOL};
+static CsValue multiplexer_step(CsNode *node, const CsValue *inputs, float dt) {
+    (void)node;
+    (void)dt;
+    return inputs[2].as.boolean ? inputs[1] : inputs[0];
+}
+const CsNodeType CsMultiplexerType = {
+    .sample_type = CS_VALUE_EMPTY, .input_count = 3, .step = multiplexer_step,
+    .input_types = multiplexer_inputs, .output_type = CS_VALUE_F32,
+};
+
+#define CS_COMPARE(name, operation) \
+    static const CsValueType name##_inputs[] = {CS_VALUE_F32, CS_VALUE_F32}; \
+    static CsValue name##_step(CsNode *node, const CsValue *inputs, float dt) { \
+        (void)node; (void)dt; \
+        return cs_bool(inputs[0].as.f32 operation inputs[1].as.f32); \
+    } \
+    const CsNodeType Cs##name##Type = { \
+        .sample_type = CS_VALUE_EMPTY, .input_count = 2, .step = name##_step, \
+        .input_types = name##_inputs, .output_type = CS_VALUE_BOOL, \
+    }
+
+CS_COMPARE(LessThan, <);
+CS_COMPARE(LessThanOrEqual, <=);
+CS_COMPARE(Equal, ==);
+CS_COMPARE(NotEqual, !=);
+CS_COMPARE(GreaterThan, >);
+CS_COMPARE(GreaterThanOrEqual, >=);
+#undef CS_COMPARE
+
+static const CsValueType boolean_binary_inputs[] = {CS_VALUE_BOOL, CS_VALUE_BOOL};
+static CsValue boolean_and_step(CsNode *node, const CsValue *inputs, float dt) {
+    (void)node; (void)dt;
+    return cs_bool(inputs[0].as.boolean && inputs[1].as.boolean);
+}
+static CsValue boolean_or_step(CsNode *node, const CsValue *inputs, float dt) {
+    (void)node; (void)dt;
+    return cs_bool(inputs[0].as.boolean || inputs[1].as.boolean);
+}
+static CsValue boolean_not_step(CsNode *node, const CsValue *inputs, float dt) {
+    (void)node; (void)dt;
+    return cs_bool(!inputs[0].as.boolean);
+}
+const CsNodeType CsBooleanAndType = {
+    .sample_type = CS_VALUE_EMPTY, .input_count = 2, .step = boolean_and_step,
+    .input_types = boolean_binary_inputs, .output_type = CS_VALUE_BOOL,
+};
+const CsNodeType CsBooleanOrType = {
+    .sample_type = CS_VALUE_EMPTY, .input_count = 2, .step = boolean_or_step,
+    .input_types = boolean_binary_inputs, .output_type = CS_VALUE_BOOL,
+};
+static const CsValueType boolean_not_inputs[] = {CS_VALUE_BOOL};
+const CsNodeType CsBooleanNotType = {
+    .sample_type = CS_VALUE_EMPTY, .input_count = 1, .step = boolean_not_step,
+    .input_types = boolean_not_inputs, .output_type = CS_VALUE_BOOL,
+};
+
 const CsNodeType CsPidType = {
     .sample_type = CS_VALUE_F32,
     .input_count = 1,

@@ -123,7 +123,7 @@ def _execution_table(plan: ExecutionTable) -> bytes:
         domain_data += pack("<H", len(rows))
         for row in rows:
             node = row.node
-            if not node.type_name or len(row.inputs) not in (1, 2) or len(row.outputs) != 1:
+            if not node.type_name or len(row.inputs) not in (1, 2, 3) or len(row.outputs) != 1:
                 raise ValueError(f"No C implementation for {row.path} ({node.type_name})")
             params, state = operator_config(node)
             instructions += _name(row.path) + _name(node.type_name)

@@ -19,6 +19,8 @@ class CNodeType:
     descriptor: str
     param_prefix: str = ""
     sample_type: PortType | None = "f32"
+    input_types: tuple[PortType, ...] | None = None
+    output_type: PortType | None = None
 
 
 @dataclass(frozen=True)

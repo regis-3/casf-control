@@ -223,7 +223,7 @@ static bool read_instructions(CsArray data, const CsNodeTarget *targets, const C
         const char *name = cs_wire_name(&data);
         const uint8_t *size = cs_wire_take(&data, 1);
         if (!path || !name || !size || strcmp(name, schema->name) != 0 || !type->step ||
-            *size < 1 || *size > 2 || *size != type->input_count) return false;
+            *size < 1 || *size > 3 || *size != type->input_count) return false;
         CsInstruction instruction = {.node = target->node, .path = path, .input_count = *size};
         for (uint8_t j = 0; j < *size; ++j) {
             uint16_t slot;
@@ -237,8 +237,13 @@ static bool read_instructions(CsArray data, const CsNodeTarget *targets, const C
             return false;
         const CsValueType output_type = storage->slot_types[output];
         if (type->sample_type != CS_VALUE_EMPTY && type->sample_type != output_type) return false;
+        if (type->output_type != CS_VALUE_EMPTY && type->output_type != output_type) return false;
         for (uint8_t j = 0; j < *size; ++j) {
-            if (storage->slot_types[instruction.inputs[j]] != output_type) return false;
+            const CsValueType expected = type->input_types ? type->input_types[j] :
+                (type->sample_type != CS_VALUE_EMPTY ? type->sample_type :
+                 (type->output_type == CS_VALUE_EMPTY ? output_type : CS_VALUE_EMPTY));
+            if (expected != CS_VALUE_EMPTY && storage->slot_types[instruction.inputs[j]] != expected)
+                return false;
         }
         if (!schema->init(apply ? target->node : NULL, &config)) return false;
         if (apply) {
@@ -435,4 +440,53 @@ const CsNodeSchema CsUnitDelaySchema = {
 };
 const CsNodeSchema CsRelaySchema = {
     .name = "Relay", .size = sizeof(CsNode), .type = &CsRelayType, .init = stateless_init,
+};
+
+#define CS_MATH_SCHEMA(op) \
+    const CsNodeSchema Cs##op##Schema = { \
+        .name = #op, .size = sizeof(CsNode), .type = &Cs##op##Type, .init = stateless_init, \
+    }
+
+CS_MATH_SCHEMA(Multiply);
+CS_MATH_SCHEMA(Divide);
+CS_MATH_SCHEMA(Modulo);
+CS_MATH_SCHEMA(Power);
+CS_MATH_SCHEMA(Minimum);
+CS_MATH_SCHEMA(Maximum);
+CS_MATH_SCHEMA(Atan2);
+CS_MATH_SCHEMA(Negate);
+CS_MATH_SCHEMA(Absolute);
+CS_MATH_SCHEMA(SquareRoot);
+CS_MATH_SCHEMA(Exponential);
+CS_MATH_SCHEMA(NaturalLog);
+CS_MATH_SCHEMA(Log10);
+CS_MATH_SCHEMA(Sine);
+CS_MATH_SCHEMA(Cosine);
+CS_MATH_SCHEMA(Tangent);
+CS_MATH_SCHEMA(ArcSine);
+CS_MATH_SCHEMA(ArcCosine);
+CS_MATH_SCHEMA(ArcTangent);
+CS_MATH_SCHEMA(HyperbolicSine);
+CS_MATH_SCHEMA(HyperbolicCosine);
+CS_MATH_SCHEMA(HyperbolicTangent);
+CS_MATH_SCHEMA(InverseHyperbolicSine);
+CS_MATH_SCHEMA(InverseHyperbolicCosine);
+CS_MATH_SCHEMA(InverseHyperbolicTangent);
+CS_MATH_SCHEMA(Floor);
+CS_MATH_SCHEMA(Ceil);
+CS_MATH_SCHEMA(Sign);
+CS_MATH_SCHEMA(LessThan);
+CS_MATH_SCHEMA(LessThanOrEqual);
+CS_MATH_SCHEMA(Equal);
+CS_MATH_SCHEMA(NotEqual);
+CS_MATH_SCHEMA(GreaterThan);
+CS_MATH_SCHEMA(GreaterThanOrEqual);
+CS_MATH_SCHEMA(BooleanAnd);
+CS_MATH_SCHEMA(BooleanOr);
+CS_MATH_SCHEMA(BooleanNot);
+
+#undef CS_MATH_SCHEMA
+
+const CsNodeSchema CsMultiplexerSchema = {
+    .name = "Multiplexer", .size = sizeof(CsNode), .type = &CsMultiplexerType, .init = stateless_init,
 };

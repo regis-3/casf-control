@@ -99,5 +99,45 @@ extern const CsNodeSchema CsAdderSchema;
 extern const CsNodeSchema CsIntegratorSchema;
 extern const CsNodeSchema CsUnitDelaySchema;
 extern const CsNodeSchema CsRelaySchema;
+#define CS_DECLARE_MATH_SCHEMA(name) extern const CsNodeSchema Cs##name##Schema
+CS_DECLARE_MATH_SCHEMA(Multiply);
+CS_DECLARE_MATH_SCHEMA(Divide);
+CS_DECLARE_MATH_SCHEMA(Modulo);
+CS_DECLARE_MATH_SCHEMA(Power);
+CS_DECLARE_MATH_SCHEMA(Minimum);
+CS_DECLARE_MATH_SCHEMA(Maximum);
+CS_DECLARE_MATH_SCHEMA(Atan2);
+CS_DECLARE_MATH_SCHEMA(Negate);
+CS_DECLARE_MATH_SCHEMA(Absolute);
+CS_DECLARE_MATH_SCHEMA(SquareRoot);
+CS_DECLARE_MATH_SCHEMA(Exponential);
+CS_DECLARE_MATH_SCHEMA(NaturalLog);
+CS_DECLARE_MATH_SCHEMA(Log10);
+CS_DECLARE_MATH_SCHEMA(Sine);
+CS_DECLARE_MATH_SCHEMA(Cosine);
+CS_DECLARE_MATH_SCHEMA(Tangent);
+CS_DECLARE_MATH_SCHEMA(ArcSine);
+CS_DECLARE_MATH_SCHEMA(ArcCosine);
+CS_DECLARE_MATH_SCHEMA(ArcTangent);
+CS_DECLARE_MATH_SCHEMA(HyperbolicSine);
+CS_DECLARE_MATH_SCHEMA(HyperbolicCosine);
+CS_DECLARE_MATH_SCHEMA(HyperbolicTangent);
+CS_DECLARE_MATH_SCHEMA(InverseHyperbolicSine);
+CS_DECLARE_MATH_SCHEMA(InverseHyperbolicCosine);
+CS_DECLARE_MATH_SCHEMA(InverseHyperbolicTangent);
+CS_DECLARE_MATH_SCHEMA(Floor);
+CS_DECLARE_MATH_SCHEMA(Ceil);
+CS_DECLARE_MATH_SCHEMA(Sign);
+#undef CS_DECLARE_MATH_SCHEMA
+extern const CsNodeSchema CsMultiplexerSchema;
+extern const CsNodeSchema CsLessThanSchema;
+extern const CsNodeSchema CsLessThanOrEqualSchema;
+extern const CsNodeSchema CsEqualSchema;
+extern const CsNodeSchema CsNotEqualSchema;
+extern const CsNodeSchema CsGreaterThanSchema;
+extern const CsNodeSchema CsGreaterThanOrEqualSchema;
+extern const CsNodeSchema CsBooleanAndSchema;
+extern const CsNodeSchema CsBooleanOrSchema;
+extern const CsNodeSchema CsBooleanNotSchema;
 
 #endif

@@ -50,6 +50,22 @@ assert session.read_signal("PidGainController.pid.out") == 1.25
 
 Run `python3 examples/pid_gain.py` to save a checkpoint after the first step and replay the second step. The commands are `2.50` and `1.25`. Inspect the [JSON model](../config/examples/pid_gain/controller.json) or the [format reference](model-serialization.md) for parameter overrides, grouped ports, and structured samples.
 
+## Built-in scalar operations
+
+In addition to `Gain`, `Adder`, `Subtractor`, `Clamp`, `Multiplexer`, `Integrator`, `PID`, and `UnitDelay`, the package provides these `f32` operators:
+
+| Group | Operators |
+| --- | --- |
+| Arithmetic | `Multiply`, `Divide`, `Modulo`, `Power`, `Minimum`, `Maximum` |
+| Unary | `Negate`, `Absolute`, `Sign`, `Floor`, `Ceil` |
+| Roots and logarithms | `SquareRoot`, `Exponential`, `NaturalLog`, `Log10` |
+| Trigonometric | `Sine`, `Cosine`, `Tangent`, `ArcSine`, `ArcCosine`, `ArcTangent`, `Atan2` |
+| Hyperbolic | `HyperbolicSine`, `HyperbolicCosine`, `HyperbolicTangent`, `InverseHyperbolicSine`, `InverseHyperbolicCosine`, `InverseHyperbolicTangent` |
+| Comparisons (`f32` inputs, `bool` output) | `LessThan`, `LessThanOrEqual`, `Equal`, `NotEqual`, `GreaterThan`, `GreaterThanOrEqual` |
+| Boolean logic | `BooleanAnd`, `BooleanOr`, `BooleanNot` |
+
+Domain errors, division by zero, and non-finite results fail the tick. Trigonometric inputs and inverse-trigonometric outputs use radians. These stateless operators, along with the three-input `Multiplexer`, are available in Python and the portable C runtime.
+
 ## 3. Run domains at different rates
 
 A domain is a group of operations that advances on one call. Use `step(domain="slow")` to run `slow`. A node can inherit its domain from a composite. When the root declares a single domain, it serves as the default. Nodes with no resolved domain form an unnamed group that runs on `step()` without a `domain` argument. If the session has several active groups and all are named, supply a domain name.

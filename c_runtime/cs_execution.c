@@ -169,12 +169,17 @@ bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
         const CsInstruction *r = &p->rows[i];
         if (!r->node || !r->node->type || r->output >= p->pool_size) return false;
         const CsNodeType *type = r->node->type;
-        if (!type->step || r->input_count < 1 || r->input_count > 2 ||
+        if (!type->step || r->input_count < 1 || r->input_count > 3 ||
             r->input_count != type->input_count) return false;
         const CsValueType output_type = p->slot_types[r->output];
         if (type->sample_type != CS_VALUE_EMPTY && output_type != type->sample_type) return false;
+        if (type->output_type != CS_VALUE_EMPTY && output_type != type->output_type) return false;
         for (uint32_t j = 0; j < r->input_count; ++j) {
-            if (r->inputs[j] >= p->pool_size || p->slot_types[r->inputs[j]] != output_type) return false;
+            if (r->inputs[j] >= p->pool_size) return false;
+            const CsValueType expected = type->input_types ? type->input_types[j] :
+                (type->sample_type != CS_VALUE_EMPTY ? type->sample_type :
+                 (type->output_type == CS_VALUE_EMPTY ? output_type : CS_VALUE_EMPTY));
+            if (expected != CS_VALUE_EMPTY && p->slot_types[r->inputs[j]] != expected) return false;
         }
     }
     for (uint32_t i = 0; i < p->domain_count; ++i) {
@@ -229,7 +234,7 @@ static bool evaluate(CsExecutionSession *session, const CsInstruction *instructi
     CsValue *pool = session->pending_pool;
     CsNode *node = instruction->node;
     const CsNodeType *type = node->type;
-    CsValue inputs[2];
+    CsValue inputs[3];
     for (uint32_t i = 0; i < instruction->input_count; ++i) {
         const uint32_t slot = instruction->inputs[i];
         inputs[i] = pool[slot];

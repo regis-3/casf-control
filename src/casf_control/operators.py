@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict
-from math import isfinite
+from math import (acos, acosh, asin, asinh, atan, atan2, atanh, ceil, cos, cosh,
+                  exp, floor, fmod, isfinite, log, log10, pow, sin, sinh, sqrt,
+                  tan, tanh)
 
 from .models.operators import PIDState
 from .models.ports import SignalValue
@@ -80,6 +82,244 @@ class Subtractor(Node):
 
     def step(self, left: float, right: float, *, dt: float) -> float:  # type: ignore[override]
         return f32(f32(left) - f32(right))
+
+
+class _UnaryMath(Node):
+    input_ports = ("in",)
+    output_ports = ("out",)
+    function = staticmethod(lambda value: value)
+
+    def step(self, value: float, *, dt: float) -> float:  # type: ignore[override]
+        try:
+            result = self.function(f32(value))
+        except (OverflowError, ValueError) as exc:
+            raise ValueError(f"{self.type_name} is undefined for this input") from exc
+        return as_f32(result, f"{self.type_name} output")
+
+
+class _BinaryMath(Node):
+    input_ports = ("in1", "in2")
+    output_ports = ("out",)
+    function = staticmethod(lambda left, right: left + right)
+
+    def step(self, left: float, right: float, *, dt: float) -> float:  # type: ignore[override]
+        try:
+            result = self.function(f32(left), f32(right))
+        except (OverflowError, ValueError, ZeroDivisionError) as exc:
+            raise ValueError(f"{self.type_name} is undefined for these inputs") from exc
+        return as_f32(result, f"{self.type_name} output")
+
+
+class Multiply(_BinaryMath):
+    type_name = "Multiply"
+    function = staticmethod(lambda left, right: left * right)
+
+
+class Divide(_BinaryMath):
+    type_name = "Divide"
+    function = staticmethod(lambda left, right: left / right)
+
+
+class Modulo(_BinaryMath):
+    type_name = "Modulo"
+    function = staticmethod(fmod)
+
+
+class Power(_BinaryMath):
+    type_name = "Power"
+    function = staticmethod(pow)
+
+
+class Minimum(_BinaryMath):
+    type_name = "Minimum"
+    function = staticmethod(min)
+
+
+class Maximum(_BinaryMath):
+    type_name = "Maximum"
+    function = staticmethod(max)
+
+
+class _Comparison(Node):
+    input_ports = ("in1", "in2")
+    input_types = {"in1": "f32", "in2": "f32"}
+    output_ports = ("out",)
+    output_types = {"out": "bool"}
+    function = staticmethod(lambda left, right: left == right)
+
+    def step(self, left: float, right: float, *, dt: float) -> bool:  # type: ignore[override]
+        return bool(self.function(f32(left), f32(right)))
+
+
+class LessThan(_Comparison):
+    type_name = "LessThan"
+    function = staticmethod(lambda left, right: left < right)
+
+
+class LessThanOrEqual(_Comparison):
+    type_name = "LessThanOrEqual"
+    function = staticmethod(lambda left, right: left <= right)
+
+
+class Equal(_Comparison):
+    type_name = "Equal"
+    function = staticmethod(lambda left, right: left == right)
+
+
+class NotEqual(_Comparison):
+    type_name = "NotEqual"
+    function = staticmethod(lambda left, right: left != right)
+
+
+class GreaterThan(_Comparison):
+    type_name = "GreaterThan"
+    function = staticmethod(lambda left, right: left > right)
+
+
+class GreaterThanOrEqual(_Comparison):
+    type_name = "GreaterThanOrEqual"
+    function = staticmethod(lambda left, right: left >= right)
+
+
+class _BooleanBinary(Node):
+    input_ports = ("in1", "in2")
+    input_types = {"in1": "bool", "in2": "bool"}
+    output_ports = ("out",)
+    output_types = {"out": "bool"}
+    function = staticmethod(lambda left, right: left and right)
+
+    def step(self, left: bool, right: bool, *, dt: float) -> bool:  # type: ignore[override]
+        return bool(self.function(left, right))
+
+
+class BooleanAnd(_BooleanBinary):
+    type_name = "BooleanAnd"
+
+
+class BooleanOr(_BooleanBinary):
+    type_name = "BooleanOr"
+    function = staticmethod(lambda left, right: left or right)
+
+
+class BooleanNot(Node):
+    type_name = "BooleanNot"
+    input_ports = ("in",)
+    input_types = {"in": "bool"}
+    output_ports = ("out",)
+    output_types = {"out": "bool"}
+
+    def step(self, value: bool, *, dt: float) -> bool:  # type: ignore[override]
+        return not value
+
+
+class Atan2(_BinaryMath):
+    type_name = "Atan2"
+    function = staticmethod(atan2)
+
+
+class Negate(_UnaryMath):
+    type_name = "Negate"
+    function = staticmethod(lambda value: -value)
+
+
+class Absolute(_UnaryMath):
+    type_name = "Absolute"
+    function = staticmethod(abs)
+
+
+class SquareRoot(_UnaryMath):
+    type_name = "SquareRoot"
+    function = staticmethod(sqrt)
+
+
+class Exponential(_UnaryMath):
+    type_name = "Exponential"
+    function = staticmethod(exp)
+
+
+class NaturalLog(_UnaryMath):
+    type_name = "NaturalLog"
+    function = staticmethod(log)
+
+
+class Log10(_UnaryMath):
+    type_name = "Log10"
+    function = staticmethod(log10)
+
+
+class Sine(_UnaryMath):
+    type_name = "Sine"
+    function = staticmethod(sin)
+
+
+class Cosine(_UnaryMath):
+    type_name = "Cosine"
+    function = staticmethod(cos)
+
+
+class Tangent(_UnaryMath):
+    type_name = "Tangent"
+    function = staticmethod(tan)
+
+
+class ArcSine(_UnaryMath):
+    type_name = "ArcSine"
+    function = staticmethod(asin)
+
+
+class ArcCosine(_UnaryMath):
+    type_name = "ArcCosine"
+    function = staticmethod(acos)
+
+
+class ArcTangent(_UnaryMath):
+    type_name = "ArcTangent"
+    function = staticmethod(atan)
+
+
+class HyperbolicSine(_UnaryMath):
+    type_name = "HyperbolicSine"
+    function = staticmethod(sinh)
+
+
+class HyperbolicCosine(_UnaryMath):
+    type_name = "HyperbolicCosine"
+    function = staticmethod(cosh)
+
+
+class HyperbolicTangent(_UnaryMath):
+    type_name = "HyperbolicTangent"
+    function = staticmethod(tanh)
+
+
+class InverseHyperbolicSine(_UnaryMath):
+    type_name = "InverseHyperbolicSine"
+    function = staticmethod(asinh)
+
+
+class InverseHyperbolicCosine(_UnaryMath):
+    type_name = "InverseHyperbolicCosine"
+    function = staticmethod(acosh)
+
+
+class InverseHyperbolicTangent(_UnaryMath):
+    type_name = "InverseHyperbolicTangent"
+    function = staticmethod(atanh)
+
+
+class Floor(_UnaryMath):
+    type_name = "Floor"
+    function = staticmethod(floor)
+
+
+class Ceil(_UnaryMath):
+    type_name = "Ceil"
+    function = staticmethod(ceil)
+
+
+class Sign(_UnaryMath):
+    type_name = "Sign"
+    function = staticmethod(lambda value: (value > 0) - (value < 0))
 
 
 class Multiplexer(Node):

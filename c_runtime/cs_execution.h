@@ -25,7 +25,7 @@ typedef struct {
 typedef struct {
     CsNode *node;
     const char *path;
-    uint32_t inputs[2];
+    uint32_t inputs[3];
     uint32_t input_count;
     uint32_t output;
 } CsInstruction;
