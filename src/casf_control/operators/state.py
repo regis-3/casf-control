@@ -1,4 +1,4 @@
-"""Data models for operators."""
+"""State records owned by built-in operators."""
 
 from dataclasses import dataclass
 

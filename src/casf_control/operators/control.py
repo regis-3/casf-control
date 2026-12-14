@@ -6,11 +6,11 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from math import isfinite
 
-from ..models.operators import PIDState
 from ..models.ports import SignalValue
 from ..runtime.nodes import Node
 from ..numeric import as_f32, f32, finite_f32
 from ._base import _limit, _symmetric_limit
+from .state import PIDState
 
 
 class Relay(Node):

@@ -4,12 +4,23 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from ..models.build import TypeLookup, _BuildContext
+from ..models.build import TypeLookup
+from ..models.ports import StructType
 from ..models.schema import NodeSpec
 from ..runtime.nodes import Node, Pipeline
+
+
+@dataclass(frozen=True)
+class _BuildContext:
+    resolve_type: TypeLookup
+    library: Mapping[str, NodeSpec]
+    stack: tuple[str, ...] = ()
+    domain: str | None = None
+    unit: str | None = None
+    types: Mapping[str, StructType] = field(default_factory=dict)
 
 
 def _override_children(children: tuple[NodeSpec, ...], overrides: Mapping[str, Any]) -> tuple[NodeSpec, ...]:
