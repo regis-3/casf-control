@@ -1,8 +1,8 @@
-# Annotated equivalent of thermal_sil.json. The Python loader reads the JSON file.
+# ThermalSil source model. The JSON export is generated from this file.
 version: 1
 id: ThermalSil
 
-# The application chooses when to run each domain.
+# The application schedules the calls. dt is the default simulated interval in seconds.
 domains:
   command_irq: {mode: event, dt: 0.0, max_dt: 0.1}
   control_10hz: {mode: periodic, dt: 0.1, max_dt: 0.2}

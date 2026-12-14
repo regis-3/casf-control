@@ -1,40 +1,46 @@
 # casf-control
 
-Build functional control models in Python, run them one domain at a time, and export them for C. The same ThermalSil trajectory is tested in Python, generated C, and C loaded from a binary schema.
+Build typed control models, step them in Python, and export execution tables for C. Use it for single operators, multirate control models, and host simulation of embedded controllers.
 
-[Українська версія](README.ua.md) · [User guide (Ukrainian)](docs/user-guide.ua.md) · [Developer guide (Ukrainian)](docs/developer-guide.ua.md) · [Specification](docs/specification.md)
+[Українська](README.ua.md) · [User guide](docs/user-guide.md) · [Developer guide](docs/developer-guide.md) · [Documentation index](docs/README.md)
 
-## Run PID → Gain
+## Run a model
 
-From the repository root, run `python3 -m pip install -e .` once to install the package and its dependencies.
+From the repository root, install the package with `python3 -m pip install -e .`.
 
 ```python
-from control_model import ExecutionSession, Gain, PID, load_pipeline
+from control_model import Gain
+
+session = Gain("scale", k=2.0).start()
+assert session.step({"in": 3.0}) == {"out": 6.0}
+```
+
+The same session API runs a model loaded from JSON or YAML. This JSON model computes a PID step and scales its output.
+
+```python
+from control_model import Gain, PID, load_pipeline
 
 types = {"PID": PID, "Gain": Gain}
 model = load_pipeline("config/examples/pid_gain/controller.json", resolve_type=types.get)
-session = ExecutionSession(model)
-
+session = model.start()
 assert session.step({"error": 1.0}, dt=0.5) == {"command": 2.5}
 session.export_c("build/pid_gain", "control")
 ```
 
-`Pipeline` owns its nodes and links. `compile_pipeline()` resolves domains and signal slots and returns an `ExecutionTable`. `ExecutionSession` compiles the model when it starts and provides named signals, events, and checkpoints. For loading a schema into static firmware storage, use `export_node_schema()`. [JSON and binary schema examples](docs/model-serialization.ua.md).
+## Examples in order
 
-## Project layout
-
-| Path | Contents |
+| Run from the repository root | What it shows |
 | --- | --- |
-| `src/control_model/models/` | Data structures for schemas, signals, build context, operator state, execution tables, and C export |
-| `loader.py`, `builder.py`, `export.py` | JSON discovery, tree construction, and graph export |
-| `src/control_model/` | Planning, table execution, CDC, and deployment slices |
-| `src/control_model/compiler/` | C code generation, Jinja templates, and binary schemas |
-| `c_runtime/` | Portable C execution and schema loading |
-| `config/` | Example models and reusable library blocks |
-| `tests/` | Runtime checks and Python/C trajectory tests |
+| `python3 examples/gain.py` | Start and step one operator |
+| `python3 examples/pid_gain.py` | Load JSON, make a checkpoint, and replay a tick |
+| `python3 examples/fifo_domains.py` | Share one FIFO sample across consumers and run a domain slice |
+| `python3 examples/thermal_sil.py` | Load a commented YAML model, tune its PID between ticks, and rewind |
+| `python3 examples/export_c.py` | Generate a static table and `.csn`, then build either [C demo](docs/model-serialization.md#static-c) |
+
+The library resolves links in a `Pipeline`, orders each domain's dependencies, and binds the result to instruction rows and signal slots. The host tests compare Python, generated C, and C loaded from a binary schema. [Follow one command through the table](docs/developer-guide.md#follow-a-command-through-fifo).
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-[Current TODO](docs/TODO.ua.md) · [Previous implementation and manuals](outdated/docs/)
+[Project TODO](docs/TODO.ua.md)

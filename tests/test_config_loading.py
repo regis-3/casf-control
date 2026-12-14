@@ -86,7 +86,7 @@ class ConfigLoadingTests(unittest.TestCase):
         self.assertAlmostEqual(model.children["accumulate"].value, 10.0)
 
     def test_thermal_sil_updates_pid_between_ticks_and_rewinds_config(self):
-        path = CONFIG / "examples/thermal/thermal_sil.json"
+        path = CONFIG / "examples/thermal/thermal_sil.yaml"
         session = load_pipeline(path, resolve_type=TYPES.get).start()
         c_model, constants = self._compile_c(session)
         c_apply = c_model.cs_test_apply_config
@@ -167,7 +167,7 @@ class ConfigLoadingTests(unittest.TestCase):
         self.assertAlmostEqual(session.step(domain="control_10hz")["heater"], 0.412)
 
     def test_thermal_sil_trajectory_matches_in_python_and_c(self):
-        path = CONFIG / "examples/thermal/thermal_sil.json"
+        path = CONFIG / "examples/thermal/thermal_sil.yaml"
         model = load_pipeline(path, resolve_type=TYPES.get)
         graph = expanded_graph(model)
         paths = {node["path"] for node in graph["nodes"]}

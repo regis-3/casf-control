@@ -1,4 +1,4 @@
-"""Discover JSON schemas and load a model from disk."""
+"""Discover JSON and YAML schemas and load a model from disk."""
 
 from __future__ import annotations
 
@@ -10,17 +10,21 @@ from .builder import build_pipeline
 from .models.build import TypeLookup
 from .models.schema import NodeSpec
 from .nodes import Pipeline
-from .schema_format import parse_json
+from .schema_format import parse_json, parse_yaml
 from .serialization import MODEL_FORMAT, _decode_document
+
+_YAML_SUFFIXES = {".yaml", ".yml"}
+_SCHEMA_SUFFIXES = {".json", *_YAML_SUFFIXES}
 
 
 def _read(path: Path) -> dict[str, Any]:
-    return parse_json(path.read_text(encoding="utf-8"), str(path))
+    parse = parse_yaml if path.suffix.lower() in _YAML_SUFFIXES else parse_json
+    return parse(path.read_text(encoding="utf-8"), str(path))
 
 
 def load_pipeline(path: str | Path, *, resolve_type: TypeLookup,
                   search_paths: Sequence[str | Path] = ()) -> Pipeline:
-    """Load a root schema and referenced composite schemas from JSON files."""
+    """Load a root schema and any composite schemas from JSON or YAML files."""
     path = Path(path).resolve()
     document = _read(path)
     if document.get("format") == MODEL_FORMAT:
@@ -28,12 +32,19 @@ def load_pipeline(path: str | Path, *, resolve_type: TypeLookup,
     root = NodeSpec.from_dict(document)
     directories = [path.parent, *(Path(item).resolve() for item in search_paths)]
     directories += [parent / "library" for parent in path.parents if (parent / "library").is_dir()]
-    schemas: dict[str, NodeSpec] = {}
+    schemas = {root.id: root}
     for directory in dict.fromkeys(directories):
         if not directory.is_dir():
             continue
-        for candidate in directory.rglob("*.json"):
-            spec = root if candidate == path else NodeSpec.from_dict(_read(candidate))
+        candidates = (file for file in directory.rglob("*")
+                      if file.suffix.lower() in _SCHEMA_SUFFIXES and file.is_file())
+        for candidate in sorted(candidates):
+            if candidate == path:
+                continue
+            candidate_document = _read(candidate)
+            if candidate_document.get("format") == MODEL_FORMAT:
+                continue
+            spec = NodeSpec.from_dict(candidate_document)
             if spec.id in schemas and schemas[spec.id] != spec:
                 raise ValueError(f"Duplicate schema ID {spec.id!r}")
             schemas[spec.id] = spec

@@ -1,47 +1,46 @@
 # casf-control
 
-> `src/control_model` підтримує вузли зі станом, табличне Python-виконання, доменні такти та CDC (`zoh`, `unit_delay`, `fifo`, `pulse`). Тест `ThermalSil` звіряє Python, згенерований C і C після завантаження `.csn` в усіх чотирьох доменах.
+Створюйте типізовані моделі керування, запускайте їх у Python і генеруйте таблиці виконання для C. Бібліотека підтримує окремі оператори, багаточастотні схеми та хостову симуляцію вбудованих контролерів.
 
-[English](README.md) · [Посібник користувача](docs/user-guide.ua.md) · [Посібник розробника](docs/developer-guide.ua.md) · [Усі документи](docs/README.md)
+[English](README.md) · [Посібник користувача](docs/user-guide.ua.md) · [Посібник розробника](docs/developer-guide.ua.md) · [Покажчик документації](docs/README.md)
 
-## Ядро
+## Запустіть модель
 
-З кореня репозиторію виконайте `python3 -m pip install -e .`, щоб встановити пакет і залежності.
-
-`Pipeline` є вузлом і володіє дочірніми вузлами та зв’язками. Кожен `Node` має `parent` і `children`. PID тримає свій стан у власному екземплярі. Застосунок вирішує, які типи можна створити з JSON.
+З кореня репозиторію встановіть пакет командою `python3 -m pip install -e .`.
 
 ```python
-from control_model import ExecutionSession, Gain, PID, export_node_schema, load_pipeline
+from control_model import Gain
+
+session = Gain("scale", k=2.0).start()
+assert session.step({"in": 3.0}) == {"out": 6.0}
+```
+
+Той самий API сесії запускає модель із JSON або YAML. Ця JSON-модель виконує крок PID і масштабує його вихід.
+
+```python
+from control_model import Gain, PID, load_pipeline
 
 types = {"PID": PID, "Gain": Gain}
 model = load_pipeline("config/examples/pid_gain/controller.json", resolve_type=types.get)
-
-for node in model.walk():
-    print(node.path)
-
-session = ExecutionSession(model)
-print(session.step({"error": 1.0}, dt=0.5))
-export_node_schema(model, "build/pid_gain.csn")
+session = model.start()
+assert session.step({"error": 1.0}, dt=0.5) == {"command": 2.5}
+session.export_c("build/pid_gain", "control")
 ```
 
-`session.table.names[slot]` показує ім’я сигналу за номером слота. У `session.snapshot()` значення зберігаються в `signals` під іменами, а `node_paths` містить повні шляхи вузлів. Події кроків вузлів містять `node`, `input_signals` і `output_signals` разом зі значеннями.
+## Приклади від простого до складного
 
-`export_node_schema()` записує байти схеми PID і Gain. Прошивка завантажує їх у заздалегідь оголошені C-вузли. Для повного `ThermalSil` можна завантажити `.csn` v5 або зібрати таблиці з `session.export_c()`. Обидва шляхи використовують один C-виконавець. [Формат схеми та приклад для C](docs/model-serialization.ua.md#завантаження-в-c).
-
-## Структура
-
-| Шлях | Вміст |
+| Команда з кореня репозиторію | Що показує |
 | --- | --- |
-| `src/control_model/models/` | Структури даних для схем, сигналів, збирання, станів операторів, таблиці виконання та експорту C |
-| `loader.py`, `builder.py`, `export.py` | Пошук JSON, збірка дерева й експорт графа |
-| `src/control_model/` | Планування, табличне виконання, CDC і зрізи моделей |
-| `src/control_model/compiler/` | Генерація C, шаблони Jinja та бінарні схеми |
-| `c_runtime/` | Переносний виконавець і завантажувач схем C |
-| `config/` | Приклади моделей і бібліотека блоків |
-| `tests/` | Перевірки виконання та звірка траєкторій Python і C |
+| `python3 examples/gain.py` | Запуск і такт одного оператора |
+| `python3 examples/pid_gain.py` | Завантаження JSON, знімок і повтор такту |
+| `python3 examples/fifo_domains.py` | Спільний зразок FIFO для двох споживачів і запуск зрізу домену |
+| `python3 examples/thermal_sil.py` | YAML-модель із коментарями, зміна PID між тактами й відкат |
+| `python3 examples/export_c.py` | Генерація статичної таблиці й `.csn` для двох [демо C](docs/model-serialization.ua.md#статичний-c) |
+
+Бібліотека розв’язує зв’язки `Pipeline`, впорядковує залежності кожного домену й формує рядки інструкцій та слоти сигналів. Хостові тести зіставляють Python, згенерований C та C із завантаженою бінарною схемою. [Шлях однієї команди через таблицю](docs/developer-guide.ua.md#приклад-controller-fifo-drive).
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-[Поточний TODO](docs/TODO.ua.md) · [Документація попередньої реалізації](outdated/docs/)
+[Поточний TODO](docs/TODO.ua.md)

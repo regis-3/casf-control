@@ -20,7 +20,7 @@ Unlike general-purpose task DAGs or visual "Blueprint" scripting graphs, control
 
 `control_model` is a lightweight, environment-agnostic functional control-system core library. It separates **what the system computes** (hierarchical nodes, inherited/overridden parameters, states, domains, clock-domain crossing (CDC) channels, and explicit system boundaries) from **how and where it runs** (tabular execution in Python or C, with scheduling and supervision supplied by the application).
 
-The component's goal is a **working tool for creating, validating, simulating, and exporting models**, not integration of one historical application. STM32 is one possible target environment. `outdated/` is a source of ideas, schemas, and test cases; migrating it wholesale is not a requirement.
+The component provides tools for creating, validating, simulating, and exporting models. STM32 is one possible target environment.
 
 `CASF` names the broader project. This component and its API are named `control_model`; the [manual](developer-guide.ua.md) maps its model, planner, executor, and C export.
 
@@ -46,7 +46,7 @@ Other stateful operators compute outputs and next state from current inputs and 
 
 5. **Deterministic Execution & State Control:** Support `reset()`, deterministic step execution per domain, and state `snapshot()` / `restore()` where supported by the runner.
 
-6. **Extensible Operators:** The application supplies a type lookup for JSON models. A node type defines ports, parameters, and initial state.
+6. **Extensible Operators:** The application supplies a type lookup for JSON and YAML models. A node type defines ports, parameters, and initial state.
 
 ### Non-Functional Requirements
 

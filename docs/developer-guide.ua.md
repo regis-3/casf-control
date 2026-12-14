@@ -1,6 +1,6 @@
 # Посібник розробника control_model
 
-[Посібник користувача](user-guide.ua.md) · [Інтерактивний приклад PID → Gain](execution-table-visual.ua.html) · [Формат C](model-serialization.ua.md)
+[English version](developer-guide.md) · [Посібник користувача](user-guide.ua.md) · [Інтерактивний приклад PID → Gain](execution-table-visual.ua.html) · [Формати моделі та C](model-serialization.ua.md)
 
 **`TickDag` визначає, які сигнали мають бути готові перед викликом вузла. `ExecutionTable` задає конкретні дії, номери слотів і порядок виконання для вибраного домену.**
 
@@ -14,33 +14,20 @@
 
 ## Приклад controller FIFO drive
 
-Запустіть наведені фрагменти в одному Python-процесі. `motor` множить команду на два, `monitor` повторює команду, а `held_motor` видає попередній вихід `motor`.
+Відкрийте [приклад FIFO](../examples/fifo_domains.py) і виконайте наведені фрагменти в одному Python-процесі з кореня репозиторію. `motor` множить команду на два, `monitor` повторює команду, а `held_motor` видає попередній вихід `motor`.
 
 ```python
-from control_model import Gain, Pipeline, UnitDelay, build_tick_dag, compile_pipeline, resolve_pipeline, slice_domain
+from control_model import build_tick_dag, compile_pipeline, resolve_pipeline, slice_domain
+from examples.fifo_domains import build_model
 
-model = Pipeline("Demo", ("command",), ("motor", "monitor", "previous"))
-model.domains = {"fast": {"dt": 0.01}, "slow": {"dt": 0.04}}
-
-controller = Gain("controller")
-controller.domain = "fast"
-model.add(controller, inputs={"in": "in.command"})
-
-drive = Pipeline("drive", ("command",), ("motor", "monitor", "previous"))
-drive.domain = "slow"
-drive.add(Gain("motor", k=2.0), inputs={"in": "in.command"})
-drive.add(Gain("monitor"), inputs={"in": "in.command"})
-drive.add(UnitDelay("held_motor", initial=0.0), inputs={"in": "motor.out"})
-drive.expose("motor", "motor.out")
-drive.expose("monitor", "monitor.out")
-drive.expose("previous", "held_motor.out")
-model.add(drive)
-
-model.connect("controller.out", "drive.command",
-              cdc={"type": "fifo", "capacity": 2, "domain": "slow"})
-for port in drive.output_ports:
-    model.expose(port, f"drive.{port}")
+model = build_model()
 ```
+
+## Від файла схеми до дерева
+
+[Завантажувач](../src/control_model/loader.py) знаходить і читає схеми JSON та YAML. Спільний [декодер](../src/control_model/schema_format.py) перевіряє поля й розгортає списки портів, а [builder](../src/control_model/builder.py) створює дерево `Pipeline`. Тип композита може посилатися на схему в будь-якому з двох вхідних форматів. Листові типи визначає функція `resolve_type` застосунку. `params` вузла задає аргументи оператора, а `state_init` — початкові значення стану. Для перевизначення всередині композита використовують шлях на кшталт `loop.pid.kp`.
+
+Порт композита — іменована точка підключення. Прямі з’єднання крізь нього можуть посилатися на той самий сигнал. Оператор отримує зразки в порядку оголошених портів. Власник `Pipeline` задає ієрархію, типи та зв’язки. Після прив’язки до сесії дерево запускається через плоску таблицю.
 
 ## Що видно в ResolvedPipeline
 
@@ -126,6 +113,33 @@ assert session.step(domain="slow") == {"motor": 6.0, "monitor": 3.0, "previous":
 
 Порядок рядків і прив’язки описує таблиця. Поточні значення, черги та історія належать сесії, а стан оператора — його екземпляру. Python-інструкції посилаються на живі екземпляри вузлів. `model.start()` створює їхні незалежні копії для нового запуску.
 
+## Домен, межа й стан застосунку
+
+- `domain` задає групу виклику й може успадковуватися від композита. `labels` додають метадані. Публічний `slice_unit()` використовує `unit` для поточних сценаріїв розгортання, формує порти та повертає контракти `boundary_cdc`. Адаптер застосунку передає зразки між частинами.
+- `slice_domain()` зберігає потрібну ієрархію, спільну чергу для кількох споживачів і її `link_id`. На вході з `boundary: "model"` значення `cdc.domain: null` означає, що готовий зразок подає зовнішня прив’язка. Пропущене поле зберігає стандартну поведінку.
+- `TableExecutor.step()` починає з підтвердженого знімка, готує робочий масив слотів, виконує рядки, перевіряє виходи й публікує результат та події. Стан оператора живе у вузлі. Робочий стан каналів, значення сигналів та історія живуть у сесії. Якщо рядок падає, відновлюється знімок перед спробою. Це зберігає пакети параметрів і вхідні зразки, подані до цієї спроби.
+- `ExecutionSession.apply_config()` перевіряє повні шляхи та всі значення перед записом. Сесію, виклики доменів, транспорт, таймери та зовнішній стан координує застосунок. Якщо перемотується весь сценарій, окремо зберігайте його час і позицію в потоці подій.
+
+## Додайте оператор у Python
+
+Наслідуйте `Node`, оголосіть імена портів і реалізуйте `step()`. За замовчуванням порти мають тип `f32`. Для кількох виходів поверніть кортеж у порядку `output_ports`. Вузол зі станом реалізує парні `snapshot()` і `restore()` так, щоб відновити стан після частково виконаного такту.
+
+```python
+from control_model import Node
+
+class Absolute(Node):
+    type_name = "Absolute"
+    input_ports = ("in",)
+    output_ports = ("out",)
+
+    def step(self, value: float, *, dt: float) -> float:
+        return abs(value)
+
+assert Absolute("magnitude").start().step({"in": -3.0}) == {"out": 3.0}
+```
+
+Для завантаження з JSON або YAML додайте цей клас до `resolve_type`. Імена у `parameter_names` описують аргументи конструктора, які закладаються в конфігурацію. `runtime_parameter_names` оголошує доступні для оновлення поля `f32`, а `nonnegative_parameters` — додаткові обмеження. Для експорту оператора в C потрібні його C-реалізація й відповідність у [генераторі](../src/control_model/compiler/c_exporter.py).
+
 ## Як це відображається в C
 
 | Python | C | Відповідальність |
@@ -136,7 +150,7 @@ assert session.step(domain="slow") == {"motor": 6.0, "monitor": 3.0, "previous":
 | `cdc.py` | [`cs_cdc.h/.c`](../c_runtime/cs_cdc.h) | Політики й пам’ять каналів |
 | `compiler/node_schema.py` | [`cs_node_schema.h/.c`](../c_runtime/cs_node_schema.h) | Python записує типізовані прив’язки, C завантажує їх у пам’ять застосунку |
 
-Публічний заголовок виконання — `cs_runtime.h`. `CsPidType` і `CsGainType` оголошені через `extern` у `cs_operators.h`. Кожен дескриптор визначено один раз у `cs_operators.c`. `CsNodeType` містить тип зразка, кількість входів і спільний виклик `step`, а також опційні дії для стану та затримки. Ім’я типу, розмір екземпляра та ініціалізацію для `.csn` задає `CsNodeSchema` в окремому модулі завантаження. Ієрархію, імена портів і залежності розв’язує Python.
+Публічний заголовок виконання — `cs_runtime.h`. [cs_operators.h](../c_runtime/cs_operators.h) оголошує структури вузлів і спільні дескриптори. У [cs_operator_types.h](../c_runtime/cs_operator_types.h) видно ініціалізатори дескрипторів із типом зразка, кількістю входів, функцією `step` та опційними діями для стану й затримки. Цей заголовок підключає лише `cs_operators.c`, після визначень функцій. Екземпляр `CsNode` посилається на спільний дескриптор. Ім’я типу, розмір екземпляра та ініціалізацію для `.csn` задає `CsNodeSchema` у модулі завантаження.
 
 Статичний C отримує `CsTickRow` і прив’язки слотів під час генерації. При завантаженні `.csn` v5 той самий порядок відтворюється з прив’язок вузлів і каналів. Сесія використовує робочі буфери, а фактичний запис у спільну пам’ять FIFO підтверджує після перевірки виходів. [Формат і приклади](model-serialization.ua.md#завантаження-в-c).
 
@@ -146,5 +160,7 @@ assert session.step(domain="slow") == {"motor": 6.0, "monitor": 3.0, "previous":
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python3 -m unittest discover -s tests -v
 cc -std=c11 -Wall -Wextra -Werror -pedantic -fsyntax-only c_runtime/*.c
 ```
+
+Для перевірки зв’язків і типів дивіться `resolve_pipeline(model).resolution_error` та `expanded_graph(model)`. Якщо проблема в порядку операцій, перевірте `dag.dependencies`, далі `table.domain_steps[domain].rows` і `table.signal_slots`. Під час виконання `tick_report()` у Python або відповідна функція `*_last_fault()` у статичному C показують дані останньої спроби.
 
 [Хостові тести](../tests/) перевіряють порядок рядків, спільний FIFO, відкат, 516 тактів ThermalSil і відповідність між Python, згенерованим C та завантаженою таблицею. Робота транспорту й час такту на платі перевіряються окремо. [Відкриті роботи](TODO.ua.md).

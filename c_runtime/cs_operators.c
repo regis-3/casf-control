@@ -24,14 +24,6 @@ static CsValue gain_node_step(CsNode *node, const CsValue *inputs, float dt) {
     return cs_f32(cs_gain_step((const CsGain *)node, inputs[0].as.f32));
 }
 
-const CsNodeType CsPidType = {
-    .sample_type = CS_VALUE_F32, .input_count = 1, .step = pid_prepare, .commit = pid_commit,
-};
-
-const CsNodeType CsGainType = {
-    .sample_type = CS_VALUE_F32, .input_count = 1, .step = gain_node_step,
-};
-
 static CsValue subtractor_step(CsNode *node, const CsValue *inputs, float dt) {
     (void)node;
     (void)dt;
@@ -44,23 +36,11 @@ static CsValue clamp_step(CsNode *node, const CsValue *inputs, float dt) {
     return cs_f32(fmaxf(-limit, fminf(limit, inputs[0].as.f32)));
 }
 
-const CsNodeType CsSubtractorType = {
-    .sample_type = CS_VALUE_F32, .input_count = 2, .step = subtractor_step,
-};
-
-const CsNodeType CsClampType = {
-    .sample_type = CS_VALUE_F32, .input_count = 1, .step = clamp_step,
-};
-
 static CsValue adder_step(CsNode *node, const CsValue *inputs, float dt) {
     (void)node;
     (void)dt;
     return cs_f32(inputs[0].as.f32 + inputs[1].as.f32);
 }
-
-const CsNodeType CsAdderType = {
-    .sample_type = CS_VALUE_F32, .input_count = 2, .step = adder_step,
-};
 
 static CsValue integrator_step(CsNode *node, const CsValue *inputs, float dt) {
     CsIntegrator *integrator = (CsIntegrator *)node;
@@ -72,10 +52,6 @@ static void integrator_commit(CsNode *node) {
     CsIntegrator *integrator = (CsIntegrator *)node;
     integrator->state.val = integrator->pending;
 }
-
-const CsNodeType CsIntegratorType = {
-    .sample_type = CS_VALUE_F32, .input_count = 1, .step = integrator_step, .commit = integrator_commit,
-};
 
 static CsValue unit_delay_previous(const CsNode *node) {
     return cs_f32(((const CsUnitDelay *)node)->state.prev);
@@ -91,11 +67,6 @@ static void unit_delay_commit(CsNode *node) {
     CsUnitDelay *delay = (CsUnitDelay *)node;
     delay->state.prev = delay->pending;
 }
-
-const CsNodeType CsUnitDelayType = {
-    .sample_type = CS_VALUE_F32, .input_count = 1, .step = unit_delay_step, .commit = unit_delay_commit,
-    .previous_output = unit_delay_previous,
-};
 
 float cs_pid_step(float error, float dt, const CsPidParams *params, CsPidState *state) {
     if (!isfinite(error) || !isfinite(dt) || dt < 0.0f ||
@@ -135,6 +106,4 @@ static CsValue temperature_relay(CsNode *node, const CsValue *inputs, float dt) 
     return inputs[0];
 }
 
-const CsNodeType CsTemperatureRelayType = {
-    .sample_type = CS_VALUE_TEMPERATURE, .input_count = 1, .step = temperature_relay,
-};
+#include "cs_operator_types.h"

@@ -46,7 +46,7 @@ class ModelSerializationTests(unittest.TestCase):
         self.assertEqual(serialize_model(from_file), encoded)
 
     def test_expanded_hierarchy_and_cdc_round_trip_without_library_files(self):
-        model = load_pipeline(CONFIG / "examples/thermal/thermal_sil.json", resolve_type=TYPES.get)
+        model = load_pipeline(CONFIG / "examples/thermal/thermal_sil.yaml", resolve_type=TYPES.get)
         encoded = serialize_model(model)
         restored = deserialize_model(encoded, resolve_type=TYPES.get)
         self.assertEqual(serialize_model(restored), encoded)
@@ -57,8 +57,53 @@ class ModelSerializationTests(unittest.TestCase):
             0.9,
         )
 
+    def test_yaml_composite_loads_from_json_root_and_exports_json(self):
+        root = {
+            "id": "Scale", "in": {"x": "f32"}, "out": {"y": "f32"},
+            "nodes": [{"id": "stage", "type": "ScaleStage"}],
+            "links": [{"from": "in.x", "to": "stage.x"}, {"from": "stage.y", "to": "out.y"}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path = folder / "root.json"
+            path.write_text(json.dumps(root), encoding="utf-8")
+            (folder / "stage.yml").write_text("""\
+# This composite is shared with the JSON root.
+id: ScaleStage
+in: {x: f32}
+out: {y: f32}
+nodes:
+  - {id: gain, type: Gain, params: {k: 3.0}}
+links:
+  - {from: in.x, to: gain.in}
+  - {from: gain.out, to: out.y}
+""", encoding="utf-8")
+            model = load_pipeline(path, resolve_type=TYPES.get)
+            exported = folder / "expanded.json"
+            save_model(model, exported)
+            self.assertEqual(json.loads(exported.read_text(encoding="utf-8"))["format"], "casf-model")
+            for candidate in (path, exported):
+                loaded = load_pipeline(candidate, resolve_type=TYPES.get)
+                self.assertEqual(loaded.start().step({"x": 2.0}), {"y": 6.0})
+
+    def test_yaml_rejects_invalid_documents(self):
+        cases = (
+            ("id: Model\nid: Repeated", "Duplicate YAML key"),
+            ("id: Model\n1: value", "YAML keys must be strings"),
+            ("id: Model\nparams: {k: .inf}", "Out of range float"),
+            ("id: Model\nunexpected: true", "unknown fields"),
+            ("[Model]", "Expected YAML mapping"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "model.yaml"
+            for text, message in cases:
+                with self.subTest(text=text):
+                    path.write_text(text, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, message):
+                        load_pipeline(path, resolve_type=TYPES.get)
+
     def test_rejects_unknown_version_and_invalid_cdc(self):
-        model = load_pipeline(CONFIG / "examples/thermal/thermal_sil.json", resolve_type=TYPES.get)
+        model = load_pipeline(CONFIG / "examples/thermal/thermal_sil.yaml", resolve_type=TYPES.get)
         encoded = serialize_model(model)
         document = json.loads(encoded)
         document["version"] = 2

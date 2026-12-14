@@ -1,4 +1,4 @@
-"""Parse model JSON and decode it into schema records.
+"""Parse model documents and decode them into schema records.
 
 The parser rejects duplicate keys and non-finite numbers. The decoder checks
 field names, ports, links, and nested nodes before the loader builds a tree.
@@ -9,6 +9,10 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from typing import Any
+
+import yaml
+from yaml.constructor import ConstructorError
+from yaml.nodes import MappingNode
 
 from .models.ports import StructType, is_name
 from .models.schema import CdcSpec, Link, NodeSpec
@@ -34,6 +38,31 @@ def parse_json(text: str, label: str) -> dict[str, Any]:
     data = json.loads(text, object_pairs_hook=unique_keys, parse_constant=reject_nonfinite)
     if not isinstance(data, dict):
         raise ValueError(f"Expected JSON object in {label}")
+    return data
+
+
+class _SchemaYamlLoader(yaml.SafeLoader):
+    def construct_mapping(self, node: MappingNode, deep: bool = False) -> dict[str, Any]:
+        fields = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str):
+                raise ConstructorError(None, None, "YAML keys must be strings", key_node.start_mark)
+            if key in fields:
+                raise ConstructorError(None, None, f"Duplicate YAML key {key!r}", key_node.start_mark)
+            fields[key] = self.construct_object(value_node, deep=deep)
+        return fields
+
+
+def parse_yaml(text: str, label: str) -> dict[str, Any]:
+    try:
+        data = yaml.load(text, Loader=_SchemaYamlLoader)
+        # The schema and JSON export need finite, JSON-compatible values.
+        json.dumps(data, allow_nan=False)
+    except (yaml.YAMLError, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid YAML in {label}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected YAML mapping in {label}")
     return data
 
 
@@ -145,7 +174,7 @@ def _link_cdc(item: dict[str, Any], form: str) -> CdcSpec | None:
     if isinstance(raw, str):
         return CdcSpec(raw)
     fields = _object(raw, "cdc")
-    # Only omission uses the defaults for these fields in JSON.
+    # Only omission uses the defaults for these fields.
     if "init" in fields and fields["init"] is None:
         raise ValueError("CDC init must be a sample")
     if "capacity" in fields and fields["capacity"] is None:

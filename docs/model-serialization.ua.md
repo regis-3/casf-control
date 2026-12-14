@@ -1,4 +1,10 @@
-# Передача моделі в JSON
+# Формати моделі та інтеграція C
+
+[English version](model-serialization.md) · [Посібник користувача](user-guide.ua.md) · [Посібник розробника](developer-guide.ua.md)
+
+## Опис JSON та YAML і знімки
+
+`load_pipeline()` читає JSON і YAML (`.yaml` або `.yml`) через той самий декодер схеми. Модель і її складені типи можуть використовувати різні вхідні формати. Для кожної моделі достатньо одного джерела. У [ThermalSil](../config/examples/thermal/thermal_sil.yaml) це YAML із коментарями. Експорт зберігає дані схеми в JSON. Коментарі лишаються у вихідному YAML.
 
 `serialize_model(pipeline)` створює документ `casf-model` версії `1` з розгорнутою ієрархією, початковими станами, параметрами, доменами, портами, зв’язками та CDC. Для завантаження застосунок передає функцію `resolve_type(name)`, яка повертає клас вузла або `None` для невідомого імені. Порядок портів визначає порядок аргументів операції.
 
@@ -9,7 +15,7 @@ from control_model import (
 )
 
 types = {cls.type_name: cls for cls in (Clamp, Gain, Integrator, PID, Subtractor, UnitDelay)}
-model = load_pipeline("config/examples/thermal/thermal_sil.json", resolve_type=types.get)
+model = load_pipeline("config/examples/thermal/thermal_sil.yaml", resolve_type=types.get)
 payload = serialize_model(model).encode("utf-8")
 received = deserialize_model(payload, resolve_type=types.get)
 save_model(model, "model.json")
@@ -65,13 +71,41 @@ Python підтримує порти `f32`, `f64`, `i32`, `u32` і `bool`. На 
 }
 ```
 
-Це фрагмент схеми. `ZOH` тримає весь зразок в одному каналі. У snapshot сигнал теж зберігається цілим, а `session.read_signal("thermal.sensor.sample.valid")` повертає окреме поле за повним шляхом. Типізована схема `.csn` v5 підтримує `TemperatureSample` через ZOH.
+Це фрагмент схеми. `ZOH` тримає весь зразок в одному каналі. У знімку сигнал теж зберігається цілим, а `read_signal()` читає окреме поле за повним шляхом. Якщо `cdc.init` пропущено, скалярні поля починаються з нуля або `false` відповідно до типу.
 
-`ExecutionSession.snapshot()` зберігає поточні стани вузлів, каналів і сигналів окремо. `serialize_model()` після такту інтегратора так само містить початковий стан. Python-виконавець виконує один явно вибраний домен за такт і відновлює CDC-черги разом із вузлами. Перенесення живого запуску між процесами потребує окремого версійованого пакета snapshot із перевіркою хешу моделі.
+```python
+from control_model import TemperatureRelay, load_pipeline
+
+types = {"Relay": TemperatureRelay}
+schema = "config/examples/temperature_sample/sampling.json"
+session = load_pipeline(schema, resolve_type=types.get).start()
+sample = {"temperature": 24.0, "valid": True}
+session.step({"raw": sample}, domain="plant_50hz")
+assert session.step(domain="sensor_25hz")["measured"] == sample
+assert session.read_signal("TemperatureSampling.sensor.sample.valid") is True
+```
+
+`ExecutionSession.snapshot()` зберігає поточні параметри, стани вузлів, канали, сигнали й номер такту. `serialize_model()` записує розгорнутий опис і початковий стан, заданий для моделі. Під час відновлення конкретного запуску потрібен знімок сесії. Для обміну такими знімками між процесами потрібно узгодити версію пакета й ідентичність моделі.
+
+## Статичний C
+
+`session.export_c(output, symbol)` створює заголовок, джерело моделі й копію переносного рантайму. Для збирання потрібні `cs_execution.c`, `cs_operators.c` і `cs_cdc.c`. Обидва формати C підтримують `f32` і `TemperatureSample`. Статичний заголовок містить ідентифікатори доменів, слоти портів, індекси параметрів і функції `*_init()`, `*_step_io()`, `*_apply_config()` та `*_last_fault()`. [Хостова програма](../examples/pid_gain_host.c) · [Команда збирання](user-guide.ua.md#5-згенеруйте-й-запустіть-c).
 
 ## Завантаження в C
 
 `export_node_schema(model, "build/model.csn")` створює типізовану таблицю `.csn` v5. Для завантаження прошивка підключає `cs_node_schema.h`, виділяє `CsSchemaStorage` і передає масив `CsNodeTarget` до `cs_schema_session_load()`. Згенерований C і завантажена таблиця працюють через той самий `CsExecutionSession`.
+
+У [демо завантаження з файла](../examples/pid_gain_csn_host.c) є два цільові вузли в порядку PID → Gain, три слоти й один домен. З кореня репозиторію зберіть демо й передайте шлях до згенерованого файла.
+
+```bash
+python3 examples/export_c.py
+cc -std=c11 -ffp-contract=off -I c_runtime examples/pid_gain_csn_host.c \
+  c_runtime/cs_execution.c c_runtime/cs_cdc.c c_runtime/cs_operators.c \
+  c_runtime/cs_node_schema.c -lm -o build/pid_gain/pid_gain_csn
+./build/pid_gain/pid_gain_csn build/pid_gain/control.csn
+```
+
+Обидва демо C виводять `command=2.5`. Передавайте цільові вузли в порядку доменів і порядку виконання. Початкові параметри вузлів завантажувач бере з файла. Таблиця пакетного оновлення параметрів створюється для статичного експорту.
 
 | У прошивці | Скалярний PID → Gain | Структурований TemperatureSample |
 | --- | --- | --- |

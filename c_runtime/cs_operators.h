@@ -29,8 +29,6 @@ typedef struct {
     CsPidState pending; /* Published only after the whole tick succeeds. */
 } CsPid;
 
-extern const CsNodeType CsPidType;
-
 /* A zero dt holds state. On invalid input or arithmetic, returns NaN and holds state.
  * The caller supplies initialized parameters and state. */
 float cs_pid_step(float error, float dt, const CsPidParams *params, CsPidState *state);
@@ -58,15 +56,15 @@ typedef struct {
     float pending;
 } CsUnitDelay;
 
-extern const CsNodeType CsIntegratorType;
-extern const CsNodeType CsUnitDelayType;
-extern const CsNodeType CsAdderType;
+float cs_gain_step(const CsGain *gain, float input);
+
+extern const CsNodeType CsPidType;
 extern const CsNodeType CsGainType;
 extern const CsNodeType CsSubtractorType;
 extern const CsNodeType CsClampType;
-
-float cs_gain_step(const CsGain *gain, float input);
-
+extern const CsNodeType CsAdderType;
+extern const CsNodeType CsIntegratorType;
+extern const CsNodeType CsUnitDelayType;
 extern const CsNodeType CsTemperatureRelayType;
 
-#endif
+#endif /* CS_OPERATORS_H */

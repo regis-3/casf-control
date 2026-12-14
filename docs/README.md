@@ -1,11 +1,10 @@
-# Документація control_model
+# control_model documentation · Документація
 
-| Якщо потрібно | Документ |
+| English | Українська |
 | --- | --- |
-| Запустити модель, подати сигнали, зробити знімок або зібрати C | [Посібник користувача](user-guide.ua.md) |
-| Простежити сигнал від JSON через `TickDag` до рядка таблиці й слота | [Посібник розробника](developer-guide.ua.md) |
-| Завантажити JSON чи бінарну таблицю на C-цілі | [Формати JSON та .csn](model-serialization.ua.md) |
-| Знайти межі підсистем та інваріанти | [Архітектура](architecture-refactoring.ua.md) і [специфікація](specification.ua.md) |
-| Переглянути наступні роботи | [TODO](TODO.ua.md) |
+| [User guide](user-guide.md) | [Посібник користувача](user-guide.ua.md) |
+| [Developer guide](developer-guide.md) | [Посібник розробника](developer-guide.ua.md) |
+| [Model formats and C integration](model-serialization.md) | [Формати моделі та інтеграція C](model-serialization.ua.md) |
+| [Specification](specification.md) | [Специфікація](specification.ua.md) |
 
-[Інтерактивний приклад PID → Gain](execution-table-visual.ua.html) показує виконання двох вузлів в одному домені. [Конфігурації прикладів](../config/README.md) містять вхідні JSON.
+[Examples in order](../README.md#examples-in-order) · [Послідовність прикладів](../README.ua.md#приклади-від-простого-до-складного) · [Інтерактивний приклад PID → Gain](execution-table-visual.ua.html) · [TODO](TODO.ua.md)
