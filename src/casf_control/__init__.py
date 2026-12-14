@@ -4,16 +4,16 @@ Load or build a Pipeline, bind it to an ExecutionSession, and advance one
 domain at a time with session.step(). The model can also be exported for C.
 """
 
-from .builder import build_pipeline
+from .graph.builder import build_pipeline
 from .compiler.node_schema import encode_sample, export_node_schema
-from .execution import ExecutionSession
-from .expression import Expression
-from .export import expanded_graph
-from .loader import load_pipeline
+from .runtime.execution import ExecutionSession
+from .operators.expression import Expression
+from .graph.export import expanded_graph
+from .serialization.loader import load_pipeline
 from .models import BoundaryCdc, CdcSpec, Link, NodeSpec, StructType
 from .models.execution import ExecutionTable, Instruction, TickDag
 from .models.resolved_pipeline import ResolvedPipeline
-from .nodes import Node, Pipeline
+from .runtime.nodes import Node, Pipeline
 from .operators import (PID, Absolute, Adder, ArcCosine, ArcSine, ArcTangent,
                         BooleanAnd, BooleanNot, BooleanOr, Equal, GreaterThan,
                         GreaterThanOrEqual,
@@ -24,10 +24,10 @@ from .operators import (PID, Absolute, Adder, ArcCosine, ArcSine, ArcTangent,
                         Minimum, Modulo, Multiplexer, Multiply, NaturalLog, Negate,
                         NotEqual, Power, Relay, Sign, Sine, SquareRoot, Subtractor,
                         Tangent, UnitDelay)
-from .partition import slice_domain, slice_unit
-from .planning import build_tick_dag, compile_pipeline
-from .resolver import resolve_pipeline
-from .serialization import deserialize_model, save_model, serialize_model
+from .graph.partition import slice_domain, slice_unit
+from .graph.planning import build_tick_dag, compile_pipeline
+from .graph.resolver import resolve_pipeline
+from .serialization.serialization import deserialize_model, save_model, serialize_model
 
 __all__ = [
     "PID",

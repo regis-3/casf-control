@@ -5,10 +5,10 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
-from .models.ports import PORT_TYPES, PortType, StructType
-from .models.resolved_pipeline import ResolvedLink, ResolvedPipeline, _Call, _Route
-from .models.schema import Link
-from .nodes import Node, Pipeline
+from ..models.ports import PORT_TYPES, PortType, StructType
+from ..models.resolved_pipeline import ResolvedLink, ResolvedPipeline, _Call, _Route
+from ..models.schema import Link
+from ..runtime.nodes import Node, Pipeline
 
 
 def resolve_pipeline(root: Pipeline) -> ResolvedPipeline:

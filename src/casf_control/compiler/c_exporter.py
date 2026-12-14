@@ -15,7 +15,7 @@ from shutil import copyfile
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from ..export import operator_config
+from ..graph.export import operator_config
 from ..models.execution import CdcInstruction, ExecutionTable, Instruction
 from ..models.ports import PortType, SignalValue, StructType, initial_value, validate_value
 from ..numeric import finite_f32

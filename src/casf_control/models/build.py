@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from ..nodes import Node
+from ..runtime.nodes import Node
 from .ports import StructType
 from .schema import NodeSpec
 

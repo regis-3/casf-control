@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from ..nodes import Node, Pipeline
+from ..runtime.nodes import Node, Pipeline
 from .ports import PortType, StructType
 from .schema import BoundaryCdc, CdcSpec, LinkBoundary
 

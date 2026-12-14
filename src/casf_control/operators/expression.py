@@ -9,8 +9,8 @@ from math import (acos, acosh, asin, asinh, atan, atan2, atanh, ceil, cos, cosh,
 from operator import add, eq, ge, gt, le, lt, mul, ne, neg, pos, sub, truediv
 from typing import Any
 
-from .nodes import Node
-from .numeric import as_f32, f32
+from ..runtime.nodes import Node
+from ..numeric import as_f32, f32
 
 
 _BINARY = {ast.Add: add, ast.Sub: sub, ast.Mult: mul, ast.Div: truediv,

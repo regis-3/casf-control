@@ -6,10 +6,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .builder import build_pipeline
-from .models.build import TypeLookup
-from .models.schema import NodeSpec
-from .nodes import Pipeline
+from ..graph.builder import build_pipeline
+from ..models.build import TypeLookup
+from ..models.schema import NodeSpec
+from ..runtime.nodes import Pipeline
 from .schema_format import parse_json, parse_yaml
 from .serialization import MODEL_FORMAT, _decode_document
 

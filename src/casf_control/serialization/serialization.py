@@ -10,12 +10,12 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .builder import build_pipeline
-from .models.build import TypeLookup
-from .export import operator_config
-from .models.schema import BoundaryCdc, CdcSpec, NodeSpec
-from .nodes import Node, Pipeline
-from .resolver import collect_struct_types
+from ..graph.builder import build_pipeline
+from ..models.build import TypeLookup
+from ..graph.export import operator_config
+from ..models.schema import BoundaryCdc, CdcSpec, NodeSpec
+from ..runtime.nodes import Node, Pipeline
+from ..graph.resolver import collect_struct_types
 from .schema_format import parse_json
 
 MODEL_FORMAT = "casf-model"

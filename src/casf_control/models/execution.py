@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from ..nodes import Node, Pipeline
+from ..runtime.nodes import Node, Pipeline
 from ..numeric import F32_MAX, as_f32, f32, finite_f32
 from ..operators import UnitDelay
 from .resolved_pipeline import ResolvedPipeline, _Call, _Route

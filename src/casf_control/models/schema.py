@@ -182,6 +182,6 @@ class NodeSpec:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> NodeSpec:
-        from ..schema_format import decode_schema
+        from ..serialization.schema_format import decode_schema
 
         return decode_schema(raw, cls)

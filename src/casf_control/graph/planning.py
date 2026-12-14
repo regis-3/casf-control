@@ -6,12 +6,12 @@ from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import replace
 
-from .models.execution import (
+from ..models.execution import (
     CdcInstruction, DomainTiming, ExecutionTable, Instruction, TickDag, TickDependencies, _DomainStep,
 )
-from .models.resolved_pipeline import ResolvedPipeline, _Call, _Route
-from .nodes import Pipeline
-from .operators import UnitDelay
+from ..models.resolved_pipeline import ResolvedPipeline, _Call, _Route
+from ..runtime.nodes import Pipeline
+from ..operators import UnitDelay
 from .resolver import resolve_pipeline
 
 

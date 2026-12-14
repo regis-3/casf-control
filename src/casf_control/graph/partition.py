@@ -4,11 +4,11 @@ from collections import defaultdict
 from collections.abc import Collection
 from copy import deepcopy
 
-from .models.execution import TickDag
-from .models.ports import PortType
-from .models.resolved_pipeline import ResolvedLink, ResolvedPipeline, _Call, _Route
-from .models.schema import BoundaryCdc, CdcSpec, Link, LinkBoundary
-from .nodes import Node, Pipeline
+from ..models.execution import TickDag
+from ..models.ports import PortType
+from ..models.resolved_pipeline import ResolvedLink, ResolvedPipeline, _Call, _Route
+from ..models.schema import BoundaryCdc, CdcSpec, Link, LinkBoundary
+from ..runtime.nodes import Node, Pipeline
 from .planning import build_tick_dag
 
 

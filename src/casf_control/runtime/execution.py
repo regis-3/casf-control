@@ -13,13 +13,13 @@ from pathlib import Path
 from typing import Any, cast
 
 from .cdc import create_channel
-from .models.execution import CdcInstruction, Instruction
-from .models.resolved_pipeline import _Route
-from .models.ports import SignalValue, validate_value
+from ..models.execution import CdcInstruction, Instruction
+from ..models.resolved_pipeline import _Route
+from ..models.ports import SignalValue, validate_value
 from .nodes import Pipeline
-from .numeric import finite_f32
-from .operators import UnitDelay
-from .planning import compile_pipeline
+from ..numeric import finite_f32
+from ..operators import UnitDelay
+from ..graph.planning import compile_pipeline
 
 
 def _check_state(value: Any, label: str, float_type: str) -> None:
@@ -78,7 +78,7 @@ class ExecutionSession:
 
     def describe(self) -> dict[str, Any]:
         """Describe the graph and attach the current buffers to its channel blocks."""
-        from .export import expanded_graph
+        from ..graph.export import expanded_graph
 
         graph = expanded_graph(self.table.resolved_pipeline)
         states = {route.channel_id: self.channels[route.id].snapshot() for route in self.table.routes}

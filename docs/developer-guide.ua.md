@@ -6,11 +6,11 @@
 
 | Крок | Що з’являється | Де в коді |
 | --- | --- | --- |
-| Прочитати й зібрати | `Pipeline` з ієрархією, типами портів і зв’язками | [Декодер](../src/casf_control/schema_format.py), [збірка](../src/casf_control/builder.py) |
-| Розв’язати посилання | `ResolvedPipeline` з повними шляхами, фактичними сигналами, доменами й маршрутами CDC | [Resolver](../src/casf_control/resolver.py) |
-| Визначити залежності такту | `TickDag` з порядком викликів і категоріями входів | [Планування](../src/casf_control/planning.py) |
+| Прочитати й зібрати | `Pipeline` з ієрархією, типами портів і зв’язками | [Декодер](../src/casf_control/serialization/schema_format.py), [збірка](../src/casf_control/graph/builder.py) |
+| Розв’язати посилання | `ResolvedPipeline` з повними шляхами, фактичними сигналами, доменами й маршрутами CDC | [Resolver](../src/casf_control/graph/resolver.py) |
+| Визначити залежності такту | `TickDag` з порядком викликів і категоріями входів | [Планування](../src/casf_control/graph/planning.py) |
 | Призначити слоти й записати дії | `ExecutionTable` з плоским списком інструкцій та їхніми індексами для кожного домену | [Моделі плану](../src/casf_control/models/execution.py) |
-| Запустити такти | `ExecutionSession` з поточними сигналами, чергами, знімками й подіями | [Виконання](../src/casf_control/execution.py) |
+| Запустити такти | `ExecutionSession` з поточними сигналами, чергами, знімками й подіями | [Виконання](../src/casf_control/runtime/execution.py) |
 
 ## Приклад controller FIFO drive
 
@@ -25,7 +25,7 @@ model = build_model()
 
 ## Від файла схеми до дерева
 
-[Завантажувач](../src/casf_control/loader.py) знаходить і читає схеми JSON та YAML. Спільний [декодер](../src/casf_control/schema_format.py) перевіряє поля й розгортає списки портів, а [builder](../src/casf_control/builder.py) створює дерево `Pipeline`. Тип композита може посилатися на схему в будь-якому з двох вхідних форматів. Листові типи визначає функція `resolve_type` застосунку. `params` вузла задає аргументи оператора, а `state_init` — початкові значення стану. Для перевизначення всередині композита використовують шлях на кшталт `loop.pid.kp`.
+[Завантажувач](../src/casf_control/serialization/loader.py) знаходить і читає схеми JSON та YAML. Спільний [декодер](../src/casf_control/serialization/schema_format.py) перевіряє поля й розгортає списки портів, а [builder](../src/casf_control/graph/builder.py) створює дерево `Pipeline`. Тип композита може посилатися на схему в будь-якому з двох вхідних форматів. Листові типи визначає функція `resolve_type` застосунку. `params` вузла задає аргументи оператора, а `state_init` — початкові значення стану. Для перевизначення всередині композита використовують шлях на кшталт `loop.pid.kp`.
 
 Порт композита — іменована точка підключення. Прямі з’єднання крізь нього можуть посилатися на той самий сигнал. Оператор отримує зразки в порядку оголошених портів. Власник `Pipeline` задає ієрархію, типи та зв’язки. Після прив’язки до сесії дерево запускається через плоску таблицю.
 
@@ -145,10 +145,10 @@ assert Absolute("magnitude").start().step({"in": -3.0}) == {"out": 3.0}
 
 | Python | C | Відповідальність |
 | --- | --- | --- |
-| `nodes.py` | [`cs_nodes.h`](../c_runtime/cs_nodes.h) | Контракт вузла й операцій |
-| `operators.py` | [`cs_operators.h/.c`](../c_runtime/cs_operators.h) | Вбудовані оператори та їхній стан |
-| `execution.py` | [`cs_execution.h/.c`](../c_runtime/cs_execution.h) | Вибір рядків домену, виконання і підтвердження такту |
-| `cdc.py` | [`cs_cdc.h/.c`](../c_runtime/cs_cdc.h) | Політики й пам’ять каналів |
+| `runtime/nodes.py` | [`cs_nodes.h`](../c_runtime/cs_nodes.h) | Контракт вузла й операцій |
+| `operators/` (`arithmetic.py`, `math_functions.py`, `logic.py`, `control.py`) | [`cs_operators.h/.c`](../c_runtime/cs_operators.h) | Вбудовані оператори, згруповані за призначенням, та їхній стан |
+| `runtime/execution.py` | [`cs_execution.h/.c`](../c_runtime/cs_execution.h) | Вибір рядків домену, виконання і підтвердження такту |
+| `runtime/cdc.py` | [`cs_cdc.h/.c`](../c_runtime/cs_cdc.h) | Політики й пам’ять каналів |
 | `compiler/node_schema.py` | [`cs_node_schema.h/.c`](../c_runtime/cs_node_schema.h) | Python записує типізовані прив’язки, C завантажує їх у пам’ять застосунку |
 
 Публічний заголовок виконання — `cs_runtime.h`. У [cs_operators.h](../c_runtime/cs_operators.h) оголошено структури вузлів і спільні дескриптори через `extern`. Визначення `CsNodeType` зібрані в кінці [cs_operators.c](../c_runtime/cs_operators.c), після приватних функцій. Екземпляр `CsNode` посилається на спільний дескриптор. Ім’я типу, розмір екземпляра та ініціалізацію для `.csn` задає `CsNodeSchema`. Визначення вбудованих схем зібрані в кінці [cs_node_schema.c](../c_runtime/cs_node_schema.c).

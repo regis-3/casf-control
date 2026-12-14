@@ -14,8 +14,8 @@ import yaml
 from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode
 
-from .models.ports import StructType, is_name
-from .models.schema import CdcSpec, Link, NodeSpec
+from ..models.ports import StructType, is_name
+from ..models.schema import CdcSpec, Link, NodeSpec
 
 _NODE_FIELDS = {
     "id", "type", "types", "domain", "unit", "params", "state_init", "labels",

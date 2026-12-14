@@ -7,9 +7,9 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 
-from .models.build import TypeLookup, _BuildContext
-from .models.schema import NodeSpec
-from .nodes import Node, Pipeline
+from ..models.build import TypeLookup, _BuildContext
+from ..models.schema import NodeSpec
+from ..runtime.nodes import Node, Pipeline
 
 
 def _override_children(children: tuple[NodeSpec, ...], overrides: Mapping[str, Any]) -> tuple[NodeSpec, ...]:

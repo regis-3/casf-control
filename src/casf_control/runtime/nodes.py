@@ -6,8 +6,8 @@ from collections.abc import Iterator, Mapping
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
-from .models.ports import PortType, SignalValue
-from .models.schema import BoundaryCdc, CdcSpec, Link, LinkBoundary
+from ..models.ports import PortType, SignalValue
+from ..models.schema import BoundaryCdc, CdcSpec, Link, LinkBoundary
 
 if TYPE_CHECKING:
     from .execution import ExecutionSession

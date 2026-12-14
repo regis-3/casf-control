@@ -6,11 +6,11 @@
 
 | Stage | Result | Entry point and implementation |
 | --- | --- | --- |
-| Decode and build | A `Pipeline` tree with ports, types, and declared links | `load_pipeline()` in [loader.py](../src/casf_control/loader.py), [schema_format.py](../src/casf_control/schema_format.py), and [builder.py](../src/casf_control/builder.py) |
-| Resolve links | A `ResolvedPipeline` with full paths, signal types, domain groups, and CDC routes | `resolve_pipeline()` in [resolver.py](../src/casf_control/resolver.py) |
-| Order a tick | A `TickDag` with named dependencies and ordered calls | `build_tick_dag()` in [planning.py](../src/casf_control/planning.py) |
-| Bind actions and slots | An `ExecutionTable` with flat instructions and a row list for each domain | `compile_pipeline()` in [planning.py](../src/casf_control/planning.py), records in [models/execution.py](../src/casf_control/models/execution.py) |
-| Run and inspect | An `ExecutionSession` with live signals, node state, channel buffers, and checkpoints | `model.start()` in [nodes.py](../src/casf_control/nodes.py), `step()` in [execution.py](../src/casf_control/execution.py) |
+| Decode and build | A `Pipeline` tree with ports, types, and declared links | `load_pipeline()` in [loader.py](../src/casf_control/serialization/loader.py), [schema_format.py](../src/casf_control/serialization/schema_format.py), and [builder.py](../src/casf_control/graph/builder.py) |
+| Resolve links | A `ResolvedPipeline` with full paths, signal types, domain groups, and CDC routes | `resolve_pipeline()` in [resolver.py](../src/casf_control/graph/resolver.py) |
+| Order a tick | A `TickDag` with named dependencies and ordered calls | `build_tick_dag()` in [planning.py](../src/casf_control/graph/planning.py) |
+| Bind actions and slots | An `ExecutionTable` with flat instructions and a row list for each domain | `compile_pipeline()` in [planning.py](../src/casf_control/graph/planning.py), records in [models/execution.py](../src/casf_control/models/execution.py) |
+| Run and inspect | An `ExecutionSession` with live signals, node state, channel buffers, and checkpoints | `model.start()` in [nodes.py](../src/casf_control/runtime/nodes.py), `step()` in [execution.py](../src/casf_control/runtime/execution.py) |
 
 ## Follow a command through FIFO
 
@@ -25,7 +25,7 @@ model = build_model()
 
 ## From a schema file to the tree
 
-The [loader](../src/casf_control/loader.py) finds and parses JSON and YAML schemas. Both file formats pass through the same [decoder](../src/casf_control/schema_format.py) to check fields and expand port lists. The [builder](../src/casf_control/builder.py) creates the `Pipeline` tree. A composite type can reference a schema in either input format. The application's `resolve_type` function provides leaf types. A node's `params` supplies constructor parameters, and `state_init` supplies initial state. An override such as `loop.pid.kp` addresses a parameter in a nested component.
+The [loader](../src/casf_control/serialization/loader.py) finds and parses JSON and YAML schemas. Both file formats pass through the same [decoder](../src/casf_control/serialization/schema_format.py) to check fields and expand port lists. The [builder](../src/casf_control/graph/builder.py) creates the `Pipeline` tree. A composite type can reference a schema in either input format. The application's `resolve_type` function provides leaf types. A node's `params` supplies constructor parameters, and `state_init` supplies initial state. An override such as `loop.pid.kp` addresses a parameter in a nested component.
 
 A composite port is a named connection point. Direct links along a path can resolve to the same signal. Operators receive samples in declared port order. The `Pipeline` owns the hierarchy, port types, and links. Once bound to a session, the tree runs through a flat table.
 
@@ -143,10 +143,10 @@ Expose the class through `resolve_type` for JSON and YAML loading. `parameter_na
 
 | Python | C | Responsibility |
 | --- | --- | --- |
-| `nodes.py` | [cs_nodes.h](../c_runtime/cs_nodes.h) | Runtime node contract |
-| `operators.py` | [cs_operators.h](../c_runtime/cs_operators.h) | Built-in operations and their state |
-| `execution.py` | [cs_execution.h](../c_runtime/cs_execution.h) | Domain rows, tick execution, commit, and faults |
-| `cdc.py` | [cs_cdc.h](../c_runtime/cs_cdc.h) | Channel policies and buffers |
+| `runtime/nodes.py` | [cs_nodes.h](../c_runtime/cs_nodes.h) | Runtime node contract |
+| `operators/` (`arithmetic.py`, `math_functions.py`, `logic.py`, `control.py`) | [cs_operators.h](../c_runtime/cs_operators.h) | Built-in operations grouped by function and their state |
+| `runtime/execution.py` | [cs_execution.h](../c_runtime/cs_execution.h) | Domain rows, tick execution, commit, and faults |
+| `runtime/cdc.py` | [cs_cdc.h](../c_runtime/cs_cdc.h) | Channel policies and buffers |
 | `compiler/node_schema.py` | [cs_node_schema.h](../c_runtime/cs_node_schema.h) | Optional binary bindings and the storage contract |
 
 `cs_runtime.h` includes the static execution API. [cs_operators.h](../c_runtime/cs_operators.h) declares node layouts and shared descriptors with `extern`. The `CsNodeType` definitions are grouped at the end of [cs_operators.c](../c_runtime/cs_operators.c), after the private callbacks. Each `CsNode` points to its shared descriptor. The optional loader's `CsNodeSchema` supplies the type name, instance size, and initialization function. Its built-in definitions are at the end of [cs_node_schema.c](../c_runtime/cs_node_schema.c).

@@ -13,8 +13,8 @@ from collections.abc import Callable, Mapping
 from copy import deepcopy
 from typing import Any, Generic, TypeVar
 
-from .models.ports import PortType, SignalValue, initial_value, validate_value
-from .models.schema import CdcSpec
+from ..models.ports import PortType, SignalValue, initial_value, validate_value
+from ..models.schema import CdcSpec
 
 T = TypeVar("T")
 
