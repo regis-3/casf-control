@@ -9,7 +9,7 @@
 #include "cs_cdc.h"
 #include "cs_nodes.h"
 
-#define CS_C_ARTIFACT_VERSION 13u
+#define CS_C_ARTIFACT_VERSION 14u
 
 typedef struct {
     uint32_t index;
@@ -48,6 +48,7 @@ typedef struct {
     float *value;
     float initial;
     bool nonnegative;
+    const char *name;
 } CsFloatField;
 
 typedef struct {
@@ -128,5 +129,13 @@ bool cs_execution_session_set_input(CsExecutionSession *session, uint32_t slot, 
 bool cs_execution_session_get_output(const CsExecutionSession *session, uint32_t slot, CsValue *value);
 bool cs_execution_session_apply_config(CsExecutionSession *session, const CsConfigUpdate *updates, uint32_t count);
 bool cs_execution_session_get_config(const CsExecutionSession *session, uint32_t index, float *value);
+/* Enumerate immutable plan metadata in slot/config-index order. Returned names
+ * borrow the static plan or .csn payload and remain valid for that lifetime. */
+uint32_t cs_execution_session_signal_count(const CsExecutionSession *session);
+bool cs_execution_session_signal_info(const CsExecutionSession *session, uint32_t index,
+                                     const char **name, CsValueType *type);
+uint32_t cs_execution_session_config_count(const CsExecutionSession *session);
+bool cs_execution_session_config_info(const CsExecutionSession *session, uint32_t index,
+                                     const char **name, float *value, bool *nonnegative);
 
 #endif

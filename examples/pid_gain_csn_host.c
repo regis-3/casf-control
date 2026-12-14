@@ -35,11 +35,14 @@ int main(int argc, char **argv) {
     static const char *names[3];
     static CsValueType types[3];
     static CsValue pool[3], pending[3];
+    static CsFloatField config[2];
+    static const char *config_names[2];
     const CsSchemaStorage storage = {
         .instructions = instructions, .domain_rows = rows, .instruction_capacity = 2,
         .domains = domains, .domain_capacity = 1,
         .signal_names = names, .slot_types = types, .pool = pool, .pending_pool = pending, .slot_capacity = 3,
         .input_slots = inputs, .input_capacity = 1, .output_slots = outputs, .output_capacity = 1,
+        .config = config, .config_names = config_names, .config_capacity = 2,
     };
     uint32_t in, out, domain;
     if (!cs_schema_session_load(&session, payload, length, targets, 2u, &storage) ||

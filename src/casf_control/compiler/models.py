@@ -34,6 +34,7 @@ class InitialValue:
     target: str
     initial: float
     nonnegative: bool = False
+    name: str | None = None
 
 
 @dataclass(frozen=True)

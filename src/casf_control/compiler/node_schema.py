@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 from struct import calcsize, pack
 from typing import Any
 
 from ..graph.export import operator_config
+from ..graph.planning import compile_pipeline
 from ..models.execution import DomainTiming, ExecutionTable
 from ..models.ports import PortType, SignalValue, StructType, initial_value, validate_value
-from ..runtime.nodes import Pipeline
 from ..numeric import finite_f32
-from ..graph.planning import compile_pipeline
+from ..runtime.nodes import Pipeline
 
 _CDC_MODES = {"zoh": 0, "unit_delay": 1, "fifo": 2, "pulse": 3}
 
@@ -115,6 +117,9 @@ def _execution_table(plan: ExecutionTable) -> bytes:
 
     domain_data = bytearray()
     instructions = bytearray()
+    config_entries = []
+    node_indices = {}
+    node_index = 0
     for name in domains:
         schedule = plan.domain_steps.get(name)
         rows = plan.node_calls(name) if schedule is not None else ()
@@ -126,10 +131,23 @@ def _execution_table(plan: ExecutionTable) -> bytes:
             if not node.type_name or len(row.inputs) not in (1, 2, 3) or len(row.outputs) != 1:
                 raise ValueError(f"No C implementation for {row.path} ({node.type_name})")
             params, state = operator_config(node)
+            node_indices[row.path] = node_index
+            for field, value in params.items():
+                config_entries.append((row.path, field, field in node.nonnegative_parameters))
             instructions += _name(row.path) + _name(node.type_name)
             instructions += pack("<B", len(row.inputs))
             instructions += b"".join(pack("<H", slot) for slot in (*row.inputs, *row.outputs))
             instructions += _values(params) + _values(state)
+            node_index += 1
+
+    if len(config_entries) > 65535:
+        raise ValueError("Configuration index exceeds 65535")
+    config_data = bytearray(pack("<H", len(config_entries)))
+    for call in plan.calls:
+        for path, field, nonnegative in config_entries:
+            if path == call.path:
+                config_data += _name(f"{path}.{field}") + pack("<H", node_indices[path])
+                config_data += _name(field) + pack("<B", nonnegative)
 
     channels = bytearray()
     for route in plan.routes:
@@ -148,9 +166,9 @@ def _execution_table(plan: ExecutionTable) -> bytes:
     output_slots = b"".join(_name(name) + pack("<H", plan.signal_slots[plan.outputs[name]])
                             for name in outputs)
     names = b"".join(_name(name) + pack("<I", _type_id(plan.signal_types[name])) for name in plan.names)
-    return (b"CSN\x06" + _name(model.id) + _optional_name(model.unit) + pack("<6H", *counts) +
+    return (b"CSN\x07" + _name(model.id) + _optional_name(model.unit) + pack("<6H", *counts) +
             _block(domain_data) + _block(boundary) + _block(output_slots) + _block(names) +
-            _block(channels) + instructions)
+            _block(channels) + _block(config_data) + instructions)
 
 
 def export_node_schema(model: Pipeline, path: str | Path) -> Path:
@@ -160,3 +178,58 @@ def export_node_schema(model: Pipeline, path: str | Path) -> Path:
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(payload)
     return output
+
+
+def export_manifest(model: Pipeline, path: str | Path) -> Path:
+    """Write versioned model metadata for host/runtime binding and telemetry."""
+    from ..serialization.serialization import serialize_model
+
+    plan = compile_pipeline(model)
+    params = []
+    for call in plan.calls:
+        values, _ = operator_config(call.node)
+        params.extend({"index": len(params) + offset, "path": f"{call.path}.{field}",
+                       "value": finite_f32(value, f"{call.path}.{field}"), "type": "f32",
+                       "nonnegative": field in call.node.nonnegative_parameters}
+                      for offset, (field, value) in enumerate(values.items()))
+    canonical = serialize_model(model)
+    producer_domains = {f"in.{name}": None for name in model.input_ports}
+    consumer_domains = {name: set() for name in plan.names}
+    for domain in plan.domains or (None,):
+        for call in plan.node_calls(domain):
+            for slot in call.outputs:
+                producer_domains[plan.names[slot]] = domain
+            for slot in call.inputs:
+                consumer_domains[plan.names[slot]].add(domain)
+    signals = [{"slot": index, "id": name, "path": name,
+                "producer_domain": producer_domains.get(name),
+                "consumer_domains": sorted(consumer_domains[name], key=lambda item: "" if item is None else item),
+                "type": _manifest_type(plan.signal_types[name])}
+               for index, name in enumerate(plan.names)]
+    manifest = {
+        "format": "casf-control-manifest", "version": 1,
+        "model": model.id, "unit": model.unit,
+        "fingerprint": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        "domains": list(plan.domains or (None,)),
+        "inputs": [{"name": name, "slot": plan.signal_slots[f"in.{name}"],
+                    "type": _manifest_type(plan.signal_types[f"in.{name}"])}
+                   for name in model.input_ports],
+        "outputs": [{"name": name, "slot": plan.signal_slots[signal],
+                     "signal": signal, "type": _manifest_type(plan.signal_types[signal])}
+                    for name, signal in plan.outputs.items()],
+        "signals": signals, "parameters": params,
+        "cdc": [{"id": route.link_id, "mode": route.config.type,
+                 "source": route.source, "destination": route.destination}
+                for route in plan.routes],
+    }
+    output = Path(path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return output
+
+
+def _manifest_type(dtype):
+    if isinstance(dtype, StructType):
+        return {"name": dtype.name, "fields": [{"name": name, "type": kind}
+                                                for name, kind in dtype.fields]}
+    return dtype

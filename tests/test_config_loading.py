@@ -11,7 +11,7 @@ from casf_control import (Adder, Clamp, ExecutionSession, Gain, Integrator,
                            PID, Pipeline, Relay, StructType, Subtractor, UnitDelay,
                            deserialize_model, encode_sample, expanded_graph, export_node_schema, load_pipeline, serialize_model,
                            slice_unit)
-from casf_control.cdc import create_channel
+from casf_control.runtime.cdc import create_channel
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
@@ -297,6 +297,8 @@ static CsValue pool[17], pending_pool[17];
 static CsValueType slot_types[17];
 static CsCdcDesc channels[4];
 static CsCdcState states[4], pending_states[4];
+static CsFloatField config[32];
+static const char *config_names[32];
 
 bool load_spi_schema(const uint8_t *data, size_t bytes) {
     const CsNodeTarget targets[] = {
@@ -313,6 +315,7 @@ bool load_spi_schema(const uint8_t *data, size_t bytes) {
         .signal_names = names, .slot_types = slot_types, .pool = pool, .pending_pool = pending_pool, .slot_capacity = 17,
         .input_slots = inputs, .input_capacity = 2, .output_slots = outputs, .output_capacity = 4,
         .channels = channels, .states = states, .pending_states = pending_states, .channel_capacity = 4,
+        .config = config, .config_names = config_names, .config_capacity = 32,
     };
     if (!cs_schema_session_load(&session, data, bytes, targets, 11, &storage)) return false;
     uint32_t slot;
@@ -331,7 +334,7 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
         self.assertEqual(constants["CDC_COUNT"], 4)
         with tempfile.TemporaryDirectory() as directory:
             payload = export_node_schema(model, Path(directory, "thermal.csn")).read_bytes()
-        self.assertEqual(payload[:4], b"CSN\x06")
+        self.assertEqual(payload[:4], b"CSN\x07")
         data = ctypes.create_string_buffer(payload)
         c_model.load_spi_schema.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
         c_model.load_spi_schema.restype = ctypes.c_bool

@@ -1,6 +1,7 @@
 import subprocess
 import tempfile
 import unittest
+from struct import unpack_from
 from pathlib import Path
 
 from casf_control import Gain, PID, Pipeline, export_node_schema, load_pipeline
@@ -16,6 +17,15 @@ class CNodeTableTests(unittest.TestCase):
             work = Path(directory)
             model = load_pipeline(CONFIG, resolve_type={"PID": PID, "Gain": Gain}.get)
             schema = export_node_schema(model, work / "controller.csn")
+            payload = schema.read_bytes()
+            offset = payload.index(0, 4) + 1
+            offset = payload.index(0, offset) + 1
+            offset += 12
+            for _ in range(5):
+                offset += 2 + unpack_from("<H", payload, offset)[0]
+            config_size = unpack_from("<H", payload, offset)[0]
+            legacy = payload[:offset] + payload[offset + 2 + config_size:]
+            (work / "legacy-v6.csn").write_bytes(legacy[:3] + b"\x06" + legacy[4:])
             model.children["gain"].k = 3.0
             changed = export_node_schema(model, work / "changed.csn")
             harness = work / "check.c"
@@ -65,9 +75,9 @@ static size_t read_schema(const char *path, uint8_t *data, size_t capacity) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 3);
-    static uint8_t data[512];
-    static uint8_t updated[512];
+    assert(argc == 4);
+    static uint8_t data[4096];
+    static uint8_t updated[4096];
     static CsGain gain;
     static CsPid pid;
     static CsSchemaSession session;
@@ -77,6 +87,8 @@ int main(int argc, char **argv) {
     static const char *names[4];
     static CsValueType types[4];
     static CsValue pool[4], pending[4];
+    static CsFloatField config[6];
+    static const char *config_names[6];
     const CsNodeTarget targets[] = {
         {.node = &pid.node, .schema = &CsPidSchema, .size = sizeof pid},
         {.node = &gain.node, .schema = &CsGainSchema, .size = sizeof gain},
@@ -86,10 +98,29 @@ int main(int argc, char **argv) {
         .domains = domains, .domain_capacity = 1, .signal_names = names, .slot_types = types,
         .pool = pool, .pending_pool = pending, .slot_capacity = 4,
         .input_slots = inputs, .input_capacity = 1, .output_slots = outputs, .output_capacity = 1,
+        .config = config, .config_names = config_names, .config_capacity = 6,
     };
     const size_t length = read_schema(argv[1], data, sizeof data);
     assert(cs_schema_session_load(&session, data, length, targets, ARRAY_SIZE(targets), &storage));
+    assert(cs_execution_session_signal_count(&session.execution) == 3);
+    const char *metadata_name = NULL;
+    CsValueType metadata_type = CS_VALUE_EMPTY;
+    assert(cs_execution_session_signal_info(&session.execution, 0, &metadata_name, &metadata_type));
+    assert(metadata_name && metadata_type == CS_VALUE_F32);
+    assert(cs_execution_session_config_count(&session.execution) == 6);
+    const char *config_name = NULL;
+    float config_value = 0.0f;
+    bool nonnegative = false;
+    assert(cs_execution_session_config_info(&session.execution, 5, &config_name, &config_value, &nonnegative));
+    assert(config_name && strstr(config_name, "gain.k") && config_value == 2.0f && !nonnegative);
     check_steps(&session);
+    const CsConfigUpdate update = {.index = 5, .value = 3.0f};
+    assert(cs_execution_session_apply_config(&session.execution, &update, 1));
+    assert(cs_execution_session_get_config(&session.execution, 5, &config_value) && config_value == 3.0f);
+    const size_t legacy_length = read_schema(argv[3], data, sizeof data);
+    assert(cs_schema_session_load(&session, data, legacy_length, targets, ARRAY_SIZE(targets), &storage));
+    assert(cs_execution_session_config_count(&session.execution) == 0);
+    assert(read_schema(argv[1], data, sizeof data) == length);
     assert(!cs_schema_session_load(&session, data, length, targets, 1, &storage));
     data[3] = 4;
     assert(!cs_schema_session_load(&session, data, length, targets, ARRAY_SIZE(targets), &storage));
@@ -111,7 +142,7 @@ int main(int argc, char **argv) {
                 "-I", runtime, harness, *core, "-lm", "-o", executable,
             ], capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stderr)
-            run = subprocess.run([executable, schema, changed], capture_output=True, text=True)
+            run = subprocess.run([executable, schema, changed, work / "legacy-v6.csn"], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_load_zoh_channel_from_schema(self):
@@ -153,6 +184,8 @@ int main(int argc, char **argv) {
     static CsValue pool[4], pending[4];
     static CsCdcDesc channels[1];
     static CsCdcState states[1], pending_states[1];
+    static CsFloatField config[2];
+    static const char *config_names[2];
     const CsNodeTarget targets[] = {
         {.node = &producer.node, .schema = &CsGainSchema, .size = sizeof producer},
         {.node = &consumer.node, .schema = &CsGainSchema, .size = sizeof consumer},
@@ -163,6 +196,7 @@ int main(int argc, char **argv) {
         .pool = pool, .pending_pool = pending, .slot_capacity = 4,
         .input_slots = inputs, .input_capacity = 1, .output_slots = outputs, .output_capacity = 1,
         .channels = channels, .states = states, .pending_states = pending_states, .channel_capacity = 1,
+        .config = config, .config_names = config_names, .config_capacity = 2,
     };
     assert(cs_schema_session_load(&session, data, length, targets, 2, &storage));
     uint32_t fast, slow, input, output;

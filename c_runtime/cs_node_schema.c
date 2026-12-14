@@ -86,6 +86,32 @@ static bool unit_delay_init(CsNode *node, const CsNodeConfig *config) {
     return true;
 }
 
+static float *pid_parameter(CsNode *node, const char *name) {
+    CsPid *p = (CsPid *)node;
+    if (!strcmp(name, "kp")) return &p->params.kp;
+    if (!strcmp(name, "ki")) return &p->params.ki;
+    if (!strcmp(name, "kd")) return &p->params.kd;
+    if (!strcmp(name, "i_limit")) return &p->params.i_limit;
+    if (!strcmp(name, "d_tau")) return &p->params.d_tau;
+    return NULL;
+}
+static float *gain_parameter(CsNode *node, const char *name) {
+    return !strcmp(name, "k") ? &((CsGain *)node)->k : NULL;
+}
+static float *clamp_parameter(CsNode *node, const char *name) {
+    return !strcmp(name, "limit") ? &((CsClamp *)node)->limit : NULL;
+}
+static float *integrator_parameter(CsNode *node, const char *name) {
+    return !strcmp(name, "gain") ? &((CsIntegrator *)node)->gain : NULL;
+}
+static bool pid_has_parameter(const char *name) {
+    return !strcmp(name, "kp") || !strcmp(name, "ki") || !strcmp(name, "kd") ||
+           !strcmp(name, "i_limit") || !strcmp(name, "d_tau");
+}
+static bool gain_has_parameter(const char *name) { return !strcmp(name, "k"); }
+static bool clamp_has_parameter(const char *name) { return !strcmp(name, "limit"); }
+static bool integrator_has_parameter(const char *name) { return !strcmp(name, "gain"); }
+
 enum { CS_GRAPH_DEFAULT_DT = 1, CS_GRAPH_MIN_DT = 2, CS_GRAPH_MAX_DT = 4, CS_GRAPH_LOCAL = 8 };
 
 typedef struct {
@@ -321,18 +347,55 @@ static bool valid_storage(const CsSchemaStorage *s, const Counts *c) {
            (!s->fifo_capacity || s->fifo);
 }
 
+static bool validate_config_metadata(CsArray data, const CsSchemaStorage *storage,
+                                     const CsNodeTarget *targets, const Counts *counts,
+                                     uint32_t *config_count) {
+    uint16_t declared_count;
+    if (!cs_wire_u16(&data, &declared_count)) return false;
+    uint32_t count = 0;
+    const uint8_t *start = data.items;
+    while (data.count) {
+        const uint8_t *record = data.items;
+        const char *path = cs_wire_name(&data), *field;
+        uint16_t node_index;
+        if (!path || !cs_wire_u16(&data, &node_index) || node_index >= counts->instructions ||
+            !(field = cs_wire_name(&data))) return false;
+        const uint8_t *flags = cs_wire_take(&data, 1);
+        const CsNodeSchema *schema = targets[node_index].schema;
+        const char *node_path = storage->instructions[node_index].path;
+        if (!flags || *flags > 1 || !schema->has_parameter || !schema->has_parameter(field) ||
+            !node_path || strlen(path) != strlen(node_path) + strlen(field) + 1u ||
+            strncmp(path, node_path, strlen(node_path)) != 0 || path[strlen(node_path)] != '.' ||
+            strcmp(path + strlen(node_path) + 1u, field) != 0 ||
+            count >= storage->config_capacity || !storage->config || !storage->config_names) return false;
+        CsArray previous = {.items = start, .count = (size_t)(record - start)};
+        while (previous.count) {
+            const char *previous_path = cs_wire_name(&previous), *previous_field;
+            uint16_t previous_index;
+            if (!previous_path || !cs_wire_u16(&previous, &previous_index) ||
+                !(previous_field = cs_wire_name(&previous)) || !cs_wire_take(&previous, 1)) return false;
+            if (!strcmp(path, previous_path)) return false;
+        }
+        ++count;
+    }
+    *config_count = count;
+    return count == declared_count;
+}
+
 bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_t length,
                             const CsNodeTarget *targets, size_t target_count,
                             const CsSchemaStorage *storage) {
-    static const uint8_t header[] = {'C', 'S', 'N', 6};
-    if (!session || !data || length < sizeof header ||
-        memcmp(data, header, sizeof header) != 0 || !storage || (target_count && !targets)) return false;
+    static const uint8_t header6[] = {'C', 'S', 'N', 6};
+    static const uint8_t header7[] = {'C', 'S', 'N', 7};
+    if (!session || !data || length < sizeof header6 || !storage || (target_count && !targets)) return false;
+    const bool version7 = memcmp(data, header7, sizeof header7) == 0;
+    if (!version7 && memcmp(data, header6, sizeof header6) != 0) return false;
 
-    CsArray reader = {.items = data + sizeof header, .count = length - sizeof header};
+    CsArray reader = {.items = data + sizeof header6, .count = length - sizeof header6};
     const char *model = cs_wire_name(&reader);
     const char *unit = cs_wire_text(&reader);
     Counts c;
-    CsArray domains, boundary, outputs, names, channels;
+    CsArray domains, boundary, outputs, names, channels, config_data = {0};
     if (!model || !unit || !cs_wire_u16(&reader, &c.domains) || !c.domains ||
         !cs_wire_u16(&reader, &c.inputs) || !cs_wire_u16(&reader, &c.outputs) ||
         !cs_wire_u16(&reader, &c.instructions) || c.instructions != target_count ||
@@ -340,7 +403,7 @@ bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_
         !cs_wire_u16(&reader, &c.channels) || !valid_storage(storage, &c) ||
         !cs_wire_block(&reader, &domains) || !cs_wire_block(&reader, &boundary) ||
         !cs_wire_block(&reader, &outputs) || !cs_wire_block(&reader, &names) ||
-        !cs_wire_block(&reader, &channels)) return false;
+        !cs_wire_block(&reader, &channels) || (version7 && !cs_wire_block(&reader, &config_data))) return false;
 
     if (!read_domains(domains, storage->domains, &c) || !read_ports(names, outputs, storage, &c) ||
         !read_channels(channels, storage, &c) || !read_instructions(reader, targets, &c, storage, false) ||
@@ -355,7 +418,32 @@ bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_
         const uint32_t slot = (entry.outbound ? storage->output_slots : storage->input_slots)[entry.port];
         if (entry.init.type != storage->slot_types[slot]) return false;
     }
+    uint32_t config_count = 0;
+    if (version7 && !validate_config_metadata(config_data, storage, targets, &c, &config_count)) return false;
     if (!read_instructions(reader, targets, &c, storage, true)) return false;
+
+    config_count = 0;
+    uint16_t declared_config_count = 0;
+    if (version7 && !cs_wire_u16(&config_data, &declared_config_count)) return false;
+    while (config_data.count) {
+        const char *path = cs_wire_name(&config_data), *field = NULL;
+        uint16_t node_index;
+        if (!path || !cs_wire_u16(&config_data, &node_index) || node_index >= c.instructions ||
+            !(field = cs_wire_name(&config_data))) return false;
+        const uint8_t *flags = cs_wire_take(&config_data, 1);
+        if (!flags || *flags > 1 || !targets[node_index].schema->parameter ||
+            config_count >= storage->config_capacity || !storage->config || !storage->config_names) return false;
+        float *value = targets[node_index].schema->parameter(targets[node_index].node, field);
+        if (!value || !isfinite(*value)) return false;
+        for (uint32_t i = 0; i < config_count; ++i)
+            if (!strcmp(storage->config_names[i], path)) return false;
+        storage->config_names[config_count] = path;
+        storage->config[config_count] = (CsFloatField){
+            .value = value, .initial = *value, .nonnegative = *flags != 0, .name = path,
+        };
+        ++config_count;
+    }
+    if (version7 && config_count != declared_config_count) return false;
 
     CsSchemaSession next = {
         .model = model, .unit = unit, .boundary_cdc = boundary, .output_ports = outputs,
@@ -365,6 +453,7 @@ bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_
             .input_slots = storage->input_slots, .input_count = c.inputs,
             .output_slots = storage->output_slots, .output_count = c.outputs,
             .signal_names = storage->signal_names, .slot_types = storage->slot_types, .pool_size = c.slots,
+            .config = storage->config, .config_count = config_count,
         },
         .execution = {
             .pool = storage->pool, .pending_pool = storage->pending_pool, .pending_channels = storage->pending_states,
@@ -419,21 +508,25 @@ bool cs_schema_session_domain(const CsSchemaSession *session, const char *name, 
 
 const CsNodeSchema CsPidSchema = {
     .name = "PID", .size = sizeof(CsPid), .type = &CsPidType, .init = pid_init,
+    .has_parameter = pid_has_parameter, .parameter = pid_parameter,
 };
 const CsNodeSchema CsGainSchema = {
     .name = "Gain", .size = sizeof(CsGain), .type = &CsGainType, .init = gain_init,
+    .has_parameter = gain_has_parameter, .parameter = gain_parameter,
 };
 const CsNodeSchema CsSubtractorSchema = {
     .name = "Subtractor", .size = sizeof(CsNode), .type = &CsSubtractorType, .init = stateless_init,
 };
 const CsNodeSchema CsClampSchema = {
     .name = "Clamp", .size = sizeof(CsClamp), .type = &CsClampType, .init = clamp_init,
+    .has_parameter = clamp_has_parameter, .parameter = clamp_parameter,
 };
 const CsNodeSchema CsAdderSchema = {
     .name = "Adder", .size = sizeof(CsNode), .type = &CsAdderType, .init = stateless_init,
 };
 const CsNodeSchema CsIntegratorSchema = {
     .name = "Integrator", .size = sizeof(CsIntegrator), .type = &CsIntegratorType, .init = integrator_init,
+    .has_parameter = integrator_has_parameter, .parameter = integrator_parameter,
 };
 const CsNodeSchema CsUnitDelaySchema = {
     .name = "UnitDelay", .size = sizeof(CsUnitDelay), .type = &CsUnitDelayType, .init = unit_delay_init,

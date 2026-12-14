@@ -5,7 +5,7 @@ domain at a time with session.step(). The model can also be exported for C.
 """
 
 from .graph.builder import build_pipeline
-from .compiler.node_schema import encode_sample, export_node_schema
+from .compiler.node_schema import encode_sample, export_manifest, export_node_schema
 from .runtime.execution import ExecutionSession
 from .operators.expression import Expression
 from .graph.export import expanded_graph
@@ -96,6 +96,7 @@ __all__ = [
     "encode_sample",
     "expanded_graph",
     "export_node_schema",
+    "export_manifest",
     "load_pipeline",
     "resolve_pipeline",
     "save_model",

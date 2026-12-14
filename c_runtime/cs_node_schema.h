@@ -25,6 +25,9 @@ typedef struct {
     const CsNodeType *type;
     /* With node == NULL, validate the configuration without applying it. */
     bool (*init)(CsNode *node, const CsNodeConfig *config);
+    bool (*has_parameter)(const char *name);
+    /* Return a live float parameter by its schema field name, or NULL. */
+    float *(*parameter)(CsNode *node, const char *name);
 } CsNodeSchema;
 
 typedef struct {
@@ -54,6 +57,9 @@ typedef struct {
     size_t channel_capacity;
     CsValue *fifo;
     uint32_t fifo_capacity;
+    CsFloatField *config;
+    const char **config_names;
+    size_t config_capacity;
 } CsSchemaStorage;
 
 typedef struct {
@@ -79,9 +85,11 @@ typedef struct {
 
 bool cs_schema_read_boundary(CsArray *reader, CsBoundary *boundary);
 
-/* Load .csn between ticks. Supply one static leaf target per node, in
- * domain and execution order. Payload and storage must outlive the session.
- * Use separate staging storage and targets to replace a live configuration. */
+/* Load .csn v6 or v7 between ticks. Supply one static leaf target per node,
+ * in domain and execution order. For v7, storage must also provide config,
+ * config_names, and config_capacity sized for every parameter. Payload and
+ * storage must outlive the session. Use separate staging storage and targets
+ * to replace a live configuration. */
 bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_t length,
                             const CsNodeTarget *targets, size_t target_count,
                             const CsSchemaStorage *storage);

@@ -41,7 +41,7 @@ from .models import (
     TickRow,
 )
 
-_ARTIFACT_VERSION = 13
+_ARTIFACT_VERSION = 14
 _UINT32_MAX = 2**32 - 1
 _CDC_MODES = {
     "zoh": "CS_CDC_ZOH",
@@ -149,7 +149,8 @@ def _layout(plan: ExecutionTable) -> CLayout:
         for name, value in params.items():
             target = f"{native.name}.{node_type.param_prefix}{name}"
             param_path = f"{call.path}.{name}"
-            config[param_path] = InitialValue(target, finite_f32(value, param_path), name in node.nonnegative_parameters)
+            config[param_path] = InitialValue(target, finite_f32(value, param_path),
+                                              name in node.nonnegative_parameters, param_path)
         for name, sample in state.items():
             value = finite_f32(sample, f"{call.path}.{name} initial state")
             node_initial_state.append(InitialValue(f"{native.name}.state.{name}", value))

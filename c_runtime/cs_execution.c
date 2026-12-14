@@ -461,3 +461,30 @@ bool cs_execution_session_get_config(const CsExecutionSession *pipeline,
 
     return true;
 }
+
+uint32_t cs_execution_session_signal_count(const CsExecutionSession *session) {
+    return cs_execution_session_validate(session) ? session->plan->pool_size : 0u;
+}
+
+bool cs_execution_session_signal_info(const CsExecutionSession *session, uint32_t index,
+                                     const char **name, CsValueType *type) {
+    if (!cs_execution_session_validate(session) || !name || !type || index >= session->plan->pool_size ||
+        !session->plan->signal_names) return false;
+    *name = session->plan->signal_names[index];
+    *type = session->plan->slot_types[index];
+    return *name != NULL;
+}
+
+uint32_t cs_execution_session_config_count(const CsExecutionSession *session) {
+    return cs_execution_session_validate(session) ? session->plan->config_count : 0u;
+}
+
+bool cs_execution_session_config_info(const CsExecutionSession *session, uint32_t index,
+                                     const char **name, float *value, bool *nonnegative) {
+    if (!cs_execution_session_validate(session) || !name || !value || !nonnegative ||
+        index >= session->plan->config_count || !session->plan->config[index].name) return false;
+    *name = session->plan->config[index].name;
+    *value = *session->plan->config[index].value;
+    *nonnegative = session->plan->config[index].nonnegative;
+    return true;
+}

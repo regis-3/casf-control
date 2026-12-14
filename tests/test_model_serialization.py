@@ -5,7 +5,7 @@ from pathlib import Path
 
 from casf_control import (Clamp, ExecutionSession, Gain, Integrator,
                            PID, Pipeline, Subtractor, UnitDelay, deserialize_model,
-                           expanded_graph, load_pipeline, save_model, serialize_model)
+                           expanded_graph, export_manifest, load_pipeline, save_model, serialize_model)
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
@@ -13,6 +13,19 @@ TYPES = {cls.type_name: cls for cls in (Clamp, Gain, Integrator, PID, Subtractor
 
 
 class ModelSerializationTests(unittest.TestCase):
+    def test_runtime_manifest_has_versioned_signal_and_parameter_metadata(self):
+        model = load_pipeline(CONFIG / "examples/pid_gain/controller.json", resolve_type=TYPES.get)
+        with tempfile.TemporaryDirectory() as directory:
+            path = export_manifest(model, Path(directory) / "manifest.json")
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((manifest["format"], manifest["version"]), ("casf-control-manifest", 1))
+        self.assertEqual(len(manifest["fingerprint"]), 64)
+        self.assertEqual({item["path"] for item in manifest["signals"]},
+                         {"in.error", "PidGainController.pid.out", "PidGainController.gain.out"})
+        self.assertTrue(all("producer_domain" in item and "consumer_domains" in item
+                            for item in manifest["signals"]))
+        self.assertIn("PidGainController.pid.kp", {item["path"] for item in manifest["parameters"]})
+
     def test_typed_pipeline_ports_round_trip(self):
         model = Pipeline("relay", inputs={"enabled": "bool"}, outputs={"enabled": "bool"})
         model.expose("enabled", "in.enabled")

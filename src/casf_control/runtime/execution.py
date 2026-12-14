@@ -95,9 +95,15 @@ class ExecutionSession:
 
     def export_c(self, directory: str | Path, symbol: str = "cs_model") -> tuple[Path, Path]:
         """Export the table with the model's initial state and configured parameters."""
-        from .compiler.c_exporter import export_c
+        from ..compiler.c_exporter import export_c
 
         return export_c(self.table, directory, symbol)
+
+    def export_manifest(self, path: str | Path) -> Path:
+        """Write versioned metadata matching this session's compiled model."""
+        from ..compiler.node_schema import export_manifest
+
+        return export_manifest(self.pipeline, path)
 
     def write_input(self, port: str, value: SignalValue) -> None:
         """Deliver one sample between ticks from the task that drives the session."""

@@ -4,7 +4,7 @@ import unittest
 from casf_control import (Adder, CdcSpec, ExecutionSession, Gain, Integrator, Node,
                            NodeSpec, Pipeline, StructType, build_pipeline,
                            deserialize_model, expanded_graph, serialize_model, slice_unit)
-from casf_control.cdc import FifoChannel
+from casf_control.runtime.cdc import FifoChannel
 
 
 def crossing(mode, *, capacity=2):

@@ -75,7 +75,7 @@ static {{ row.node.type.struct }} {{ row.node.name }} = {
 
 
 {% call(value) array('CsFloatField', 'config', layout.config.values(), '{0}') %}
-{.value = &{{ value.target }}, .initial = {{ value.initial | c_float }}{% if value.nonnegative %}, .nonnegative = true{% endif %}}
+{.value = &{{ value.target }}, .initial = {{ value.initial | c_float }}, .name = {{ value.name | c_string }}{% if value.nonnegative %}, .nonnegative = true{% endif %}}
 {%- endcall %}
 
 {% call(value) array('CsFloatField', 'node_initial_state', layout.node_initial_state, '{0}') %}
