@@ -40,7 +40,7 @@ Other stateful operators compute outputs and next state from current inputs and 
 
 2. **Explicit Domains:** Support periodic and event domains with configurable `dt` and clamping (`min_dt`, `max_dt`).
 
-3. **Explicit CDC Channels:** Provide `ZOH` (`zoh` and its `latch` alias), `UnitDelay`, `FIFO`, and `Pulse` channels for cross-domain data transfer and delay semantics.
+3. **Explicit CDC Channels:** Provide `ZOH`, `UnitDelay`, `FIFO`, and `Pulse` channels for cross-domain data transfer and delay semantics.
 
 4. **System boundary slicing with `slice_unit(model, unit)`.** Extract a hierarchical subgraph by `unit` and expose its external inputs and outputs.
 

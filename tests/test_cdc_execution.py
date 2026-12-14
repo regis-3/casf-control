@@ -83,14 +83,11 @@ class CdcExecutionTests(unittest.TestCase):
         self.assertEqual(received.boundary_cdc, receiver.boundary_cdc)
         self.assertEqual(received.boundary_cdc[0].dtype, sample_type)
 
-    def test_latch_is_zoh_alias_and_rejects_fifo_capacity(self):
-        session = ExecutionSession(crossing("latch"))
-        self.assertEqual(session.step({}, 0.02, domain="slow")["y"], -5.0)
-        session.step({"x": 3.0}, 0.01, domain="fast")
-        self.assertEqual(session.step({}, 0.02, domain="slow")["y"], 3.0)
-        self.assertEqual(session.step({}, 0.02, domain="slow")["y"], 3.0)
+    def test_rejects_unknown_latch_mode_and_non_fifo_capacity(self):
+        with self.assertRaisesRegex(ValueError, "unknown type 'latch'"):
+            CdcSpec("latch")
         with self.assertRaisesRegex(ValueError, "capacity is only valid for fifo"):
-            CdcSpec("latch", capacity=2)
+            CdcSpec("zoh", capacity=2)
 
     def test_typed_samples_survive_table_execution_and_restore(self):
         port_types = {"enabled": "bool", "count": "u32", "reading": "f64"}

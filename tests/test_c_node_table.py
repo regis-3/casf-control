@@ -114,10 +114,10 @@ int main(int argc, char **argv) {
             run = subprocess.run([executable, schema, changed], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
 
-    def test_load_latch_channel_from_schema_as_zoh(self):
+    def test_load_zoh_channel_from_schema(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
-            model = Pipeline("Latch", inputs=("x",), outputs=("y",))
+            model = Pipeline("Zoh", inputs=("x",), outputs=("y",))
             model.domains = {"fast": {}, "slow": {}}
             producer = Gain("producer")
             producer.domain = "fast"
@@ -125,10 +125,10 @@ int main(int argc, char **argv) {
             consumer.domain = "slow"
             model.add(producer, inputs={"in": "in.x"})
             model.add(consumer)
-            model.connect("producer.out", "consumer.in", cdc={"type": "latch", "init": -5.0})
+            model.connect("producer.out", "consumer.in", cdc={"type": "zoh", "init": -5.0})
             model.expose("y", "consumer.out")
-            schema = export_node_schema(model, work / "latch.csn")
-            harness = work / "check_latch.c"
+            schema = export_node_schema(model, work / "zoh.csn")
+            harness = work / "check_zoh.c"
             harness.write_text(r'''
 #include <assert.h>
 #include <stdio.h>
@@ -181,10 +181,10 @@ int main(int argc, char **argv) {
             runtime = ROOT / "c_runtime"
             compiled = subprocess.run([
                 "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                "-I", runtime, harness, *sorted(runtime.glob("*.c")), "-lm", "-o", work / "check_latch",
+                "-I", runtime, harness, *sorted(runtime.glob("*.c")), "-lm", "-o", work / "check_zoh",
             ], capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stderr)
-            run = subprocess.run([work / "check_latch", schema], capture_output=True, text=True)
+            run = subprocess.run([work / "check_zoh", schema], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
 
 

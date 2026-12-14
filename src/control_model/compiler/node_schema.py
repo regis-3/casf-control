@@ -13,7 +13,7 @@ from ..nodes import Pipeline
 from ..numeric import finite_f32
 from ..planning import compile_pipeline
 
-_CDC_MODES = {"zoh": 0, "latch": 0, "unit_delay": 1, "fifo": 2, "pulse": 3}
+_CDC_MODES = {"zoh": 0, "unit_delay": 1, "fifo": 2, "pulse": 3}
 
 
 _SCALAR_TYPES = {"f32": (1, "f"), "f64": (2, "d"), "i32": (3, "i"),

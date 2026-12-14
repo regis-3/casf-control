@@ -47,7 +47,7 @@ class CdcSpec:
     labels: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.type not in ("zoh", "latch", "unit_delay", "fifo", "pulse"):
+        if self.type not in ("zoh", "unit_delay", "fifo", "pulse"):
             raise ValueError(f"CDC has unknown type {self.type!r}")
         if self.capacity is not None and (type(self.capacity) is not int or self.capacity < 1):
             raise ValueError("CDC capacity must be a positive integer")

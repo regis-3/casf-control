@@ -37,7 +37,6 @@ _ARTIFACT_VERSION = 13
 _UINT32_MAX = 2**32 - 1
 _CDC_MODES = {
     "zoh": "CS_CDC_ZOH",
-    "latch": "CS_CDC_ZOH",
     "unit_delay": "CS_CDC_UNIT_DELAY",
     "fifo": "CS_CDC_FIFO",
     "pulse": "CS_CDC_PULSE",
