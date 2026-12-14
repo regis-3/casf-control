@@ -1,4 +1,4 @@
-"""Data carried while instantiating a tree from node specifications."""
+"""Shared type alias for resolving configured node implementations."""
 
 from __future__ import annotations
 
