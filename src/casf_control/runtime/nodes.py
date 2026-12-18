@@ -33,17 +33,30 @@ class Node:
         if not id or "." in id:
             raise ValueError("Node ID must be nonempty and cannot contain '.'")
         self.id = id
+        self.oid: int | None = None
         self.parent: Pipeline | None = None
         self.children: dict[str, Node] = {}
         self.domain: str | None = None
         self.unit: str | None = None
         self.labels: tuple[str, ...] = ()
+        self.signal_units: dict[str, str] = {}
         self.input_types = {port: self.input_types.get(port, "f32") for port in self.input_ports}
         self.output_types = {port: self.output_types.get(port, "f32") for port in self.output_ports}
 
     @property
     def path(self) -> str:
         return self.id if self.parent is None else f"{self.parent.path}.{self.id}"
+
+    @property
+    def oid_path(self) -> tuple[int, ...] | None:
+        """Return the hierarchical numeric address when every segment is assigned."""
+        nodes: list[Node] = []
+        current: Node | None = self
+        while current is not None:
+            nodes.append(current)
+            current = current.parent
+        values = tuple(node.oid for node in reversed(nodes))
+        return None if any(value is None for value in values) else tuple(value for value in values if value is not None)
 
     def walk(self) -> Iterator[Node]:
         yield self
@@ -98,6 +111,39 @@ class Node:
             raise ValueError(f"{self.id} has no state")
 
 
+class CsNode(Node):
+    """A node whose executable implementation is supplied by its target."""
+
+    def __init__(self, id: str, type_name: str, inputs: Mapping[str, PortType],
+                 outputs: Mapping[str, PortType], params: Mapping[str, Any],
+                 state_init: Mapping[str, Any]) -> None:
+        super().__init__(id)
+        self.type_name = type_name
+        self.input_ports = tuple(inputs)
+        self.output_ports = tuple(outputs)
+        self.input_types = dict(inputs)
+        self.output_types = dict(outputs)
+        self.parameter_names = tuple(params)
+        self.runtime_parameter_names = tuple(params)
+        self.initial_fields = {name: name for name in state_init}
+        for name, value in params.items():
+            setattr(self, name, value)
+        for name, value in state_init.items():
+            setattr(self, name, value)
+
+    def step(self, *inputs: SignalValue, dt: float) -> SignalValue | tuple[SignalValue, ...] | None:
+        raise RuntimeError(f"{self.type_name} has no implementation in this environment")
+
+    def snapshot(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in self.initial_fields}
+
+    def restore(self, snapshot: Mapping[str, Any]) -> None:
+        if set(snapshot) != set(self.initial_fields):
+            raise ValueError(f"Snapshot does not match {self.id}")
+        for name, value in snapshot.items():
+            setattr(self, name, value)
+
+
 class Pipeline(Node):
     """A composite node: owns children and named connections, but no executor."""
 
@@ -131,6 +177,8 @@ class Pipeline(Node):
             parent = parent.parent
         if node.id in self.children:
             raise ValueError(f"Duplicate node ID: {node.id}")
+        if node.oid is not None and any(child.oid == node.oid for child in self.children.values()):
+            raise ValueError(f"Duplicate node OID in {self.path}: {node.oid}")
         if inputs is not None and set(inputs) != set(node.input_ports):
             raise ValueError(f"{node.id} requires inputs {node.input_ports}")
         self.children[node.id] = node

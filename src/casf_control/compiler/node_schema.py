@@ -14,14 +14,36 @@ from ..models.execution import DomainTiming, ExecutionTable
 from ..models.ports import PortType, SignalValue, StructType, initial_value, validate_value
 from ..numeric import finite_f32
 from ..runtime.nodes import Pipeline
+from ..operators.expression import Expression
+from ..operators.expression_ir import compile_expression
 
 _CDC_MODES = {"zoh": 0, "unit_delay": 1, "fifo": 2, "pulse": 3}
+
+_EXPRESSION_OPCODES = {
+    "CS_EXPR_END": 0, "CS_EXPR_PUSH_F32": 1, "CS_EXPR_LOAD_F32": 2,
+    "CS_EXPR_ADD": 3, "CS_EXPR_SUB": 4, "CS_EXPR_MUL": 5,
+    "CS_EXPR_DIV": 6, "CS_EXPR_POW": 7, "CS_EXPR_MOD": 8,
+    "CS_EXPR_NEG": 9, "CS_EXPR_POS": 10, "CS_EXPR_NOT": 11,
+    "CS_EXPR_CMP_EQ": 12, "CS_EXPR_CMP_NE": 13, "CS_EXPR_CMP_LT": 14,
+    "CS_EXPR_CMP_LE": 15, "CS_EXPR_CMP_GT": 16, "CS_EXPR_CMP_GE": 17,
+    "CS_EXPR_BOOL_AND": 18, "CS_EXPR_BOOL_OR": 19,
+    "CS_EXPR_JUMP_IF_FALSE": 20, "CS_EXPR_JUMP": 21, "CS_EXPR_CALL": 22,
+}
 
 
 _SCALAR_TYPES = {"f32": (1, "f"), "f64": (2, "d"), "i32": (3, "i"),
                  "u32": (4, "I"), "bool": (5, "B")}
 _MAX_STRUCT_FIELDS = 10
 _MAX_STRUCT_BYTES = 24
+MAX_NODE_INPUTS = 16
+
+_OBJECT_KIND_OID = {
+    "node": 1,
+    "port": 2,
+    "signal": 3,
+    "parameter": 4,
+    "link": 5,
+}
 
 
 def _type_id(dtype: PortType) -> int:
@@ -73,6 +95,16 @@ def _block(payload: bytes | bytearray) -> bytes:
     if len(payload) > 65535:
         raise ValueError("Node schema block exceeds 65535 bytes")
     return pack("<H", len(payload)) + payload
+
+
+def _expression(node: Expression) -> bytes:
+    program = compile_expression(node.expression)
+    instructions = program.to_c_instructions()
+    payload = bytearray(pack("<HB", len(instructions), program.max_stack))
+    for instruction in instructions:
+        opcode = _EXPRESSION_OPCODES[instruction["opcode"]]
+        payload += pack("<B H f", opcode, instruction["argument"], instruction["constant"])
+    return _block(payload)
 
 
 def _domain(name: str | None, spec: dict[str, Any], *, local: bool) -> bytes:
@@ -128,16 +160,22 @@ def _execution_table(plan: ExecutionTable) -> bytes:
         domain_data += pack("<H", len(rows))
         for row in rows:
             node = row.node
-            if not node.type_name or len(row.inputs) not in (1, 2, 3) or len(row.outputs) != 1:
+            if (not node.type_name or len(row.inputs) > MAX_NODE_INPUTS or
+                    len(row.outputs) != 1):
                 raise ValueError(f"No C implementation for {row.path} ({node.type_name})")
-            params, state = operator_config(node)
+            params, state = ({}, {}) if isinstance(node, Expression) else operator_config(node)
             node_indices[row.path] = node_index
             for field, value in params.items():
                 config_entries.append((row.path, field, field in node.nonnegative_parameters))
-            instructions += _name(row.path) + _name(node.type_name)
+            oid = node.oid_path or ()
+            if len(oid) > 255:
+                raise ValueError(f"OID for {row.path} has too many components")
+            instructions += _name(row.path) + _name(node.type_name) + pack("<B", len(oid))
+            instructions += b"".join(pack("<H", component) for component in oid)
             instructions += pack("<B", len(row.inputs))
             instructions += b"".join(pack("<H", slot) for slot in (*row.inputs, *row.outputs))
             instructions += _values(params) + _values(state)
+            instructions += _expression(node) if isinstance(node, Expression) else _block(b"")
             node_index += 1
 
     if len(config_entries) > 65535:
@@ -166,7 +204,7 @@ def _execution_table(plan: ExecutionTable) -> bytes:
     output_slots = b"".join(_name(name) + pack("<H", plan.signal_slots[plan.outputs[name]])
                             for name in outputs)
     names = b"".join(_name(name) + pack("<I", _type_id(plan.signal_types[name])) for name in plan.names)
-    return (b"CSN\x07" + _name(model.id) + _optional_name(model.unit) + pack("<6H", *counts) +
+    return (b"CSN\x09" + _name(model.id) + _optional_name(model.unit) + pack("<6H", *counts) +
             _block(domain_data) + _block(boundary) + _block(output_slots) + _block(names) +
             _block(channels) + _block(config_data) + instructions)
 
@@ -185,9 +223,15 @@ def export_manifest(model: Pipeline, path: str | Path) -> Path:
     from ..serialization.serialization import serialize_model
 
     plan = compile_pipeline(model)
+    expression_programs = [compile_expression(call.node.expression)
+                           for call in plan.calls if isinstance(call.node, Expression)]
+    required_node_types = sorted({call.node.type_name for call in plan.calls if call.node.type_name})
+    instruction_input_count = sum(len(call.inputs) for call in plan.calls)
     params = []
     for call in plan.calls:
         values, _ = operator_config(call.node)
+        if isinstance(call.node, Expression):
+            values = {}
         params.extend({"index": len(params) + offset, "path": f"{call.path}.{field}",
                        "value": finite_f32(value, f"{call.path}.{field}"), "type": "f32",
                        "nonnegative": field in call.node.nonnegative_parameters}
@@ -206,10 +250,60 @@ def export_manifest(model: Pipeline, path: str | Path) -> Path:
                 "consumer_domains": sorted(consumer_domains[name], key=lambda item: "" if item is None else item),
                 "type": _manifest_type(plan.signal_types[name])}
                for index, name in enumerate(plan.names)]
+    nodes = [{"path": call.path, "parent": call.path.rpartition(".")[0] or None,
+              "id": call.node.id, "oid": call.node.oid,
+              "oid_path": list(call.node.oid_path) if call.node.oid_path is not None else None,
+              "type": call.node.type_name}
+             for call in plan.calls]
+    objects = []
+
+    def add_object(kind: str, object_path: str, parent_oid: tuple[int, ...] | None,
+                   local_index: int, object_id: str, object_type: str | None = None) -> None:
+        oid_path = None if parent_oid is None else (*parent_oid, _OBJECT_KIND_OID[kind], local_index)
+        objects.append({"path": object_path, "id": object_id, "kind": kind,
+                        "type": object_type, "oid_path": list(oid_path) if oid_path is not None else None})
+
+    for node_path, node in plan.resolved_pipeline.nodes.items():
+        objects.append({"path": node_path, "id": node.id, "kind": "node", "type": node.type_name,
+                        "oid_path": list(node.oid_path) if node.oid_path is not None else None})
+        if node.oid_path is not None:
+            for index, port in enumerate((*node.input_ports, *node.output_ports), start=1):
+                add_object("port", f"{node_path}.{port}", node.oid_path, index, port,
+                           str(node.input_types.get(port, node.output_types.get(port))))
+            if node.type_name is not None and not isinstance(node, Expression):
+                values, _ = operator_config(node)
+                for index, name in enumerate(values, start=1):
+                    add_object("parameter", f"{node_path}.{name}", node.oid_path, index, name, "f32")
+    root_oid = plan.root.oid_path
+    for index, signal in enumerate(plan.names, start=1):
+        add_object("signal", signal, root_oid, index, signal, str(plan.signal_types[signal]))
+    for index, route in enumerate(plan.routes, start=1):
+        add_object("link", route.link_id, root_oid, index, route.link_id, route.config.type)
     manifest = {
         "format": "casf-control-manifest", "version": 1,
         "model": model.id, "unit": model.unit,
         "fingerprint": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        "artifact": {
+            "modes": {
+                "runtime_table": {"format": "csn", "version": 9, "status": "supported"},
+                "static_table": {"format": "generated-c", "version": 15, "status": "supported"},
+                "full_generated_c": {"format": "generated-c", "version": 15, "status": "supported"},
+                "lua": {"status": "planned"},
+                "micropython": {"status": "planned"},
+            },
+            "required_node_types": required_node_types,
+            "limits": {
+                "nodes": len(plan.calls),
+                "slots": len(plan.names),
+                "instruction_inputs": instruction_input_count,
+                "max_node_inputs": max((len(call.inputs) for call in plan.calls), default=0),
+                "expression_nodes": len(expression_programs),
+                "max_expression_instructions": max(
+                    (len(program.instructions) + 1 for program in expression_programs), default=0),
+                "max_expression_stack": max(
+                    (program.max_stack for program in expression_programs), default=0),
+            },
+        },
         "domains": list(plan.domains or (None,)),
         "inputs": [{"name": name, "slot": plan.signal_slots[f"in.{name}"],
                     "type": _manifest_type(plan.signal_types[f"in.{name}"])}
@@ -217,7 +311,7 @@ def export_manifest(model: Pipeline, path: str | Path) -> Path:
         "outputs": [{"name": name, "slot": plan.signal_slots[signal],
                      "signal": signal, "type": _manifest_type(plan.signal_types[signal])}
                     for name, signal in plan.outputs.items()],
-        "signals": signals, "parameters": params,
+        "nodes": nodes, "objects": objects, "signals": signals, "parameters": params,
         "cdc": [{"id": route.link_id, "mode": route.config.type,
                  "source": route.source, "destination": route.destination}
                 for route in plan.routes],

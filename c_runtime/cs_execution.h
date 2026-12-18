@@ -8,13 +8,28 @@
 
 #include "cs_cdc.h"
 #include "cs_nodes.h"
+#include "cs_scalar_storage.h"
 
-#define CS_C_ARTIFACT_VERSION 14u
+#define CS_C_ARTIFACT_VERSION 15u
+#define CS_CSN_VERSION 9u
+#define CS_NODE_OID_MAX_COMPONENTS 8u
 
 typedef struct {
     uint32_t index;
     float value;
 } CsConfigUpdate;
+
+typedef struct {
+    uint32_t csn_version;
+    uint32_t c_artifact_version;
+    uint32_t max_node_inputs;
+    uint32_t max_expression_instructions;
+    uint32_t max_expression_stack;
+    bool supports_runtime_table;
+    bool supports_expression;
+} CsRuntimeCapabilities;
+
+void cs_execution_runtime_capabilities(CsRuntimeCapabilities *capabilities);
 
 /* An input or output sample addressed by its signal slot. */
 typedef struct {
@@ -25,10 +40,17 @@ typedef struct {
 typedef struct {
     CsNode *node;
     const char *path;
-    uint32_t inputs[3];
+    uint32_t input_offset;
     uint32_t input_count;
     uint32_t output;
 } CsInstruction;
+
+/* Human-readable path plus its optional hierarchical numeric object address. */
+typedef struct {
+    const char *path;
+    uint16_t components[CS_NODE_OID_MAX_COMPONENTS];
+    uint32_t component_count;
+} CsNodeOid;
 
 typedef enum {
     CS_TICK_ROW_CDC_ADVANCE,
@@ -68,6 +90,10 @@ typedef struct {
 typedef struct {
     const CsInstruction *rows;
     uint32_t row_count;
+    const uint32_t *instruction_inputs;
+    uint32_t instruction_input_count;
+    const CsNodeOid *node_oids;
+    uint32_t node_oid_count;
     const uint32_t *domain_rows;
     const CsDomainDesc *domains;
     uint32_t domain_count;
@@ -104,6 +130,9 @@ typedef struct {
     const CsExecutionPlan *plan;
     CsValue *pool;
     CsValue *pending_pool;
+    /* Optional scalar-only backend. Exactly one backend must be configured. */
+    CsScalarStorage *scalar_pool;
+    CsScalarStorage *pending_scalar_pool;
     CsCdcRuntime cdc;
     CsCdcState *pending_channels;
     bool enabled;
@@ -125,6 +154,9 @@ bool cs_execution_session_step(CsExecutionSession *session, uint32_t domain, flo
 bool cs_execution_session_read_signal(const CsExecutionSession *session, const char *name, float *value);
 bool cs_execution_session_read_value(const CsExecutionSession *session, const char *name, CsValue *value);
 bool cs_execution_session_read_channel(const CsExecutionSession *session, const char *link_id, CsCdcState *state);
+/* Resolve a fully qualified object address to the live node instance. */
+bool cs_execution_session_find_node(const CsExecutionSession *session, const CsNodeOid *oid,
+                                    CsNode **node, const char **path);
 bool cs_execution_session_set_input(CsExecutionSession *session, uint32_t slot, CsValue value);
 bool cs_execution_session_get_output(const CsExecutionSession *session, uint32_t slot, CsValue *value);
 bool cs_execution_session_apply_config(CsExecutionSession *session, const CsConfigUpdate *updates, uint32_t count);

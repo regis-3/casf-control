@@ -39,22 +39,22 @@ static bool decode_scalar(CsValueType type, const uint8_t *data, size_t size, Cs
     const uint32_t low = (uint32_t)bits;
     switch (type) {
         case CS_VALUE_F32:
-            memcpy(&value.as.f32, &low, sizeof low);
-            if (!isfinite(value.as.f32)) return false;
+            memcpy(&value.as.scalar.f32, &low, sizeof low);
+            if (!isfinite(value.as.scalar.f32)) return false;
             break;
         case CS_VALUE_F64:
-            memcpy(&value.as.f64, &bits, sizeof bits);
-            if (!isfinite(value.as.f64)) return false;
+            memcpy(&value.as.scalar.f64, &bits, sizeof bits);
+            if (!isfinite(value.as.scalar.f64)) return false;
             break;
         case CS_VALUE_I32:
-            value.as.i32 = low <= INT32_MAX ? (int32_t)low : -1 - (int32_t)(UINT32_MAX - low);
+            value.as.scalar.i32 = low <= INT32_MAX ? (int32_t)low : -1 - (int32_t)(UINT32_MAX - low);
             break;
         case CS_VALUE_U32:
-            value.as.u32 = low;
+            value.as.scalar.u32 = low;
             break;
         case CS_VALUE_BOOL:
             if (bits > 1) return false;
-            value.as.boolean = bits != 0;
+            value.as.scalar.boolean = bits != 0;
             break;
         default: return false;
     }
@@ -76,13 +76,13 @@ static bool valid_fields(CsValueType layout, const uint8_t *data) {
 bool cs_value_valid(CsValue sample, CsValueType type) {
     if (sample.type != type) return false;
     switch (type) {
-        case CS_VALUE_F32: return isfinite(sample.as.f32);
-        case CS_VALUE_F64: return isfinite(sample.as.f64);
+        case CS_VALUE_F32: return isfinite(sample.as.scalar.f32);
+        case CS_VALUE_F64: return isfinite(sample.as.scalar.f64);
         case CS_VALUE_I32:
         case CS_VALUE_U32:
         case CS_VALUE_BOOL: return true;
         default: return (type & CS_VALUE_STRUCT) && cs_value_wire_size(type) &&
-                        valid_fields(type & ~CS_VALUE_STRUCT, sample.as.fields);
+                        valid_fields(type & ~CS_VALUE_STRUCT, sample.as.structure.bytes);
     }
 }
 
@@ -90,8 +90,8 @@ bool cs_value_decode(CsValueType type, const uint8_t *data, size_t length, CsVal
     if (!data || !sample || !length || cs_value_wire_size(type) != length) return false;
     if (!(type & CS_VALUE_STRUCT)) return decode_scalar(type, data, length, sample);
     if (!valid_fields(type & ~CS_VALUE_STRUCT, data)) return false;
-    CsValue value = {.type = type, .as.fields = {0}};
-    memcpy(value.as.fields, data, length);
+    CsValue value = {.type = type, .as.structure.bytes = {0}};
+    memcpy(value.as.structure.bytes, data, length);
     *sample = value;
     return true;
 }
@@ -100,7 +100,7 @@ bool cs_value_field(const CsValue *sample, size_t index, CsValue *field) {
     if (!sample || !field || !(sample->type & CS_VALUE_STRUCT) || !cs_value_wire_size(sample->type))
         return false;
     CsValueType layout = sample->type & ~CS_VALUE_STRUCT;
-    const uint8_t *data = sample->as.fields;
+    const uint8_t *data = sample->as.structure.bytes;
     for (; layout && index; layout >>= 3, --index) data += scalar_size(layout & 7u);
     const CsValueType type = layout & 7u;
     return layout && decode_scalar(type, data, scalar_size(type), field);

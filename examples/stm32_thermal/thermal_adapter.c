@@ -56,7 +56,7 @@ ThermalResult thermal_adapter_poll(ThermalAdapter *adapter, uint32_t now_ms, uin
                                     inputs, 2, &output, 1))
         return publish(adapter, 0.0f, THERMAL_CONTROLLER_FAULT);
 
-    const float duty = fmaxf(0.0f, fminf(output.value.as.f32, 1.0f));
+    const float duty = fmaxf(0.0f, fminf(output.value.as.scalar.f32, 1.0f));
     return publish(adapter, duty, THERMAL_OK);
 }
 

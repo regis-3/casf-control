@@ -8,6 +8,7 @@ from .arithmetic import (
     Absolute,
     Adder,
     Ceil,
+    Constant,
     Divide,
     Floor,
     Maximum,
@@ -19,7 +20,7 @@ from .arithmetic import (
     Sign,
     Subtractor,
 )
-from .control import Clamp, Gain, Integrator, PID, Relay, UnitDelay
+from .control import Clamp, Derivative, Gain, Integrator, PD, PI, PID, Relay, TimeScale, TruncateI32, UnitDelay
 from .expression import Expression
 from .logic import (
     BooleanAnd,
@@ -67,6 +68,7 @@ __all__ = [
     "Absolute",
     "Floor",
     "Ceil",
+    "Constant",
     "Sign",
     "Atan2",
     "SquareRoot",
@@ -97,8 +99,13 @@ __all__ = [
     "Multiplexer",
     "Relay",
     "Integrator",
+    "Derivative",
+    "TimeScale",
     "Gain",
     "Clamp",
     "PID",
+    "PI",
+    "PD",
+    "TruncateI32",
     "UnitDelay",
 ]

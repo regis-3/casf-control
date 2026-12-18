@@ -7,9 +7,9 @@ instances own their individual operator state.
 
 from .cdc import Channel, FifoChannel, PulseChannel, UnitDelayChannel, ZohChannel, create_channel
 from .execution import ExecutionSession, TableExecutor
-from .nodes import Node, Pipeline
+from .nodes import CsNode, Node, Pipeline
 
 __all__ = [
-    "Channel", "ExecutionSession", "FifoChannel", "Node", "Pipeline", "PulseChannel",
+    "Channel", "CsNode", "ExecutionSession", "FifoChannel", "Node", "Pipeline", "PulseChannel",
     "TableExecutor", "UnitDelayChannel", "ZohChannel", "create_channel",
 ]

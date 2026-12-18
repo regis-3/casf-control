@@ -7,12 +7,47 @@
 static CsValue pid_prepare(CsNode *node, const CsValue *inputs, float dt) {
     CsPid *pid = (CsPid *)node;
     pid->pending = pid->state;
-    return cs_f32(cs_pid_step(inputs[0].as.f32, dt, &pid->params, &pid->pending));
+    return cs_f32(cs_pid_step(inputs[0].as.scalar.f32, dt, &pid->params, &pid->pending));
 }
 
 static void pid_commit(CsNode *node) {
     CsPid *pid = (CsPid *)node;
     pid->state = pid->pending;
+}
+
+static CsValue pi_prepare(CsNode *node, const CsValue *inputs, float dt) {
+    CsPi *pi = (CsPi *)node;
+    pi->pending = pi->state;
+    if (!isfinite(inputs[0].as.scalar.f32) || !isfinite(dt) || dt < 0.0f ||
+        !isfinite(pi->params.kp) || !isfinite(pi->params.ki) ||
+        !isfinite(pi->params.i_limit) || pi->params.i_limit < 0.0f ||
+        !isfinite(pi->state.integral)) return cs_f32(NAN);
+    if (dt > 0.0f) {
+        float integral = pi->state.integral + inputs[0].as.scalar.f32 * pi->params.ki * dt;
+        if (!isfinite(integral)) return cs_f32(NAN);
+        pi->pending.integral = fmaxf(-pi->params.i_limit, fminf(pi->params.i_limit, integral));
+    }
+    return cs_f32(pi->params.kp * inputs[0].as.scalar.f32 + pi->pending.integral);
+}
+
+static void pi_commit(CsNode *node) {
+    CsPi *pi = (CsPi *)node;
+    pi->state = pi->pending;
+}
+
+static CsValue pd_node_step(CsNode *node, const CsValue *inputs, float dt) {
+    (void)dt;
+    const CsPd *pd = (const CsPd *)node;
+    return cs_f32(pd->params.kp * inputs[0].as.scalar.f32 +
+                  pd->params.kd * inputs[1].as.scalar.f32);
+}
+
+static CsValue truncate_i32_step(CsNode *node, const CsValue *inputs, float dt) {
+    (void)node;
+    (void)dt;
+    const float value = inputs[0].as.scalar.f32;
+    if (!isfinite(value) || value < -2147483648.0f || value > 2147483647.0f) return cs_i32(0);
+    return cs_i32((int32_t)value);
 }
 
 float cs_gain_step(const CsGain *gain, float input) {
@@ -21,30 +56,36 @@ float cs_gain_step(const CsGain *gain, float input) {
 
 static CsValue gain_node_step(CsNode *node, const CsValue *inputs, float dt) {
     (void)dt;
-    return cs_f32(cs_gain_step((const CsGain *)node, inputs[0].as.f32));
+    return cs_f32(cs_gain_step((const CsGain *)node, inputs[0].as.scalar.f32));
+}
+
+static CsValue constant_step(CsNode *node, const CsValue *inputs, float dt) {
+    (void)inputs;
+    (void)dt;
+    return cs_f32(((const CsConstant *)node)->value);
 }
 
 static CsValue subtractor_step(CsNode *node, const CsValue *inputs, float dt) {
     (void)node;
     (void)dt;
-    return cs_f32(inputs[0].as.f32 - inputs[1].as.f32);
+    return cs_f32(inputs[0].as.scalar.f32 - inputs[1].as.scalar.f32);
 }
 
 static CsValue clamp_step(CsNode *node, const CsValue *inputs, float dt) {
     (void)dt;
     const float limit = ((const CsClamp *)node)->limit;
-    return cs_f32(fmaxf(-limit, fminf(limit, inputs[0].as.f32)));
+    return cs_f32(fmaxf(-limit, fminf(limit, inputs[0].as.scalar.f32)));
 }
 
 static CsValue adder_step(CsNode *node, const CsValue *inputs, float dt) {
     (void)node;
     (void)dt;
-    return cs_f32(inputs[0].as.f32 + inputs[1].as.f32);
+    return cs_f32(inputs[0].as.scalar.f32 + inputs[1].as.scalar.f32);
 }
 
 static CsValue integrator_step(CsNode *node, const CsValue *inputs, float dt) {
     CsIntegrator *integrator = (CsIntegrator *)node;
-    integrator->pending = integrator->state.val + inputs[0].as.f32 * integrator->gain * dt;
+    integrator->pending = integrator->state.val + inputs[0].as.scalar.f32 * integrator->gain * dt;
     return cs_f32(integrator->pending);
 }
 
@@ -53,13 +94,39 @@ static void integrator_commit(CsNode *node) {
     integrator->state.val = integrator->pending;
 }
 
+static CsValue derivative_step(CsNode *node, const CsValue *inputs, float dt) {
+    CsDerivative *derivative = (CsDerivative *)node;
+    derivative->pending = derivative->state;
+    if (!isfinite(inputs[0].as.scalar.f32) || !isfinite(dt)) return cs_f32(NAN);
+    if (dt <= 0.0f) return cs_f32(0.0f);
+    float result = 0.0f;
+    if (derivative->state.first != 0.0f) {
+        derivative->pending.first = 0.0f;
+    } else {
+        result = (inputs[0].as.scalar.f32 - derivative->state.prev) / dt;
+    }
+    derivative->pending.prev = inputs[0].as.scalar.f32;
+    return cs_f32(result);
+}
+
+static void derivative_commit(CsNode *node) {
+    CsDerivative *derivative = (CsDerivative *)node;
+    derivative->state = derivative->pending;
+}
+
+static CsValue time_scale_step(CsNode *node, const CsValue *inputs, float dt) {
+    (void)node;
+    if (!isfinite(inputs[0].as.scalar.f32) || !isfinite(dt) || dt < 0.0f) return cs_f32(NAN);
+    return cs_f32(inputs[0].as.scalar.f32 * dt);
+}
+
 static CsValue unit_delay_previous(const CsNode *node) {
     return cs_f32(((const CsUnitDelay *)node)->state.prev);
 }
 
 static CsValue unit_delay_step(CsNode *node, const CsValue *inputs, float dt) {
     (void)dt;
-    ((CsUnitDelay *)node)->pending = inputs[0].as.f32;
+    ((CsUnitDelay *)node)->pending = inputs[0].as.scalar.f32;
     return unit_delay_previous(node);
 }
 
@@ -113,7 +180,7 @@ static CsValue math_result(float value) {
 #define CS_UNARY_MATH(name, function) \
     static CsValue name##_step(CsNode *node, const CsValue *inputs, float dt) { \
         (void)node; (void)dt; \
-        return math_result(function(inputs[0].as.f32)); \
+        return math_result(function(inputs[0].as.scalar.f32)); \
     } \
     const CsNodeType Cs##name##Type = { \
         .sample_type = CS_VALUE_F32, .input_count = 1, .step = name##_step, \
@@ -122,7 +189,7 @@ static CsValue math_result(float value) {
 #define CS_BINARY_MATH(name, function) \
     static CsValue name##_step(CsNode *node, const CsValue *inputs, float dt) { \
         (void)node; (void)dt; \
-        return math_result(function(inputs[0].as.f32, inputs[1].as.f32)); \
+        return math_result(function(inputs[0].as.scalar.f32, inputs[1].as.scalar.f32)); \
     } \
     const CsNodeType Cs##name##Type = { \
         .sample_type = CS_VALUE_F32, .input_count = 2, .step = name##_step, \
@@ -170,7 +237,7 @@ static const CsValueType multiplexer_inputs[] = {CS_VALUE_F32, CS_VALUE_F32, CS_
 static CsValue multiplexer_step(CsNode *node, const CsValue *inputs, float dt) {
     (void)node;
     (void)dt;
-    return inputs[2].as.boolean ? inputs[1] : inputs[0];
+    return inputs[2].as.scalar.boolean ? inputs[1] : inputs[0];
 }
 const CsNodeType CsMultiplexerType = {
     .sample_type = CS_VALUE_EMPTY, .input_count = 3, .step = multiplexer_step,
@@ -181,7 +248,7 @@ const CsNodeType CsMultiplexerType = {
     static const CsValueType name##_inputs[] = {CS_VALUE_F32, CS_VALUE_F32}; \
     static CsValue name##_step(CsNode *node, const CsValue *inputs, float dt) { \
         (void)node; (void)dt; \
-        return cs_bool(inputs[0].as.f32 operation inputs[1].as.f32); \
+        return cs_bool(inputs[0].as.scalar.f32 operation inputs[1].as.scalar.f32); \
     } \
     const CsNodeType Cs##name##Type = { \
         .sample_type = CS_VALUE_EMPTY, .input_count = 2, .step = name##_step, \
@@ -199,15 +266,15 @@ CS_COMPARE(GreaterThanOrEqual, >=);
 static const CsValueType boolean_binary_inputs[] = {CS_VALUE_BOOL, CS_VALUE_BOOL};
 static CsValue boolean_and_step(CsNode *node, const CsValue *inputs, float dt) {
     (void)node; (void)dt;
-    return cs_bool(inputs[0].as.boolean && inputs[1].as.boolean);
+    return cs_bool(inputs[0].as.scalar.boolean && inputs[1].as.scalar.boolean);
 }
 static CsValue boolean_or_step(CsNode *node, const CsValue *inputs, float dt) {
     (void)node; (void)dt;
-    return cs_bool(inputs[0].as.boolean || inputs[1].as.boolean);
+    return cs_bool(inputs[0].as.scalar.boolean || inputs[1].as.scalar.boolean);
 }
 static CsValue boolean_not_step(CsNode *node, const CsValue *inputs, float dt) {
     (void)node; (void)dt;
-    return cs_bool(!inputs[0].as.boolean);
+    return cs_bool(!inputs[0].as.scalar.boolean);
 }
 const CsNodeType CsBooleanAndType = {
     .sample_type = CS_VALUE_EMPTY, .input_count = 2, .step = boolean_and_step,
@@ -230,10 +297,39 @@ const CsNodeType CsPidType = {
     .commit = pid_commit,
 };
 
+const CsNodeType CsPiType = {
+    .sample_type = CS_VALUE_F32,
+    .input_count = 1,
+    .step = pi_prepare,
+    .commit = pi_commit,
+};
+
+const CsNodeType CsPdType = {
+    .sample_type = CS_VALUE_EMPTY,
+    .input_count = 2,
+    .step = pd_node_step,
+    .input_types = (const CsValueType[]){CS_VALUE_F32, CS_VALUE_F32},
+    .output_type = CS_VALUE_F32,
+};
+
+const CsNodeType CsTruncateI32Type = {
+    .sample_type = CS_VALUE_EMPTY,
+    .input_count = 1,
+    .step = truncate_i32_step,
+    .input_types = (const CsValueType[]){CS_VALUE_F32},
+    .output_type = CS_VALUE_I32,
+};
+
 const CsNodeType CsGainType = {
     .sample_type = CS_VALUE_F32,
     .input_count = 1,
     .step = gain_node_step,
+};
+
+const CsNodeType CsConstantType = {
+    .sample_type = CS_VALUE_F32,
+    .input_count = 0,
+    .step = constant_step,
 };
 
 const CsNodeType CsSubtractorType = {
@@ -259,6 +355,19 @@ const CsNodeType CsIntegratorType = {
     .input_count = 1,
     .step = integrator_step,
     .commit = integrator_commit,
+};
+
+const CsNodeType CsDerivativeType = {
+    .sample_type = CS_VALUE_F32,
+    .input_count = 1,
+    .step = derivative_step,
+    .commit = derivative_commit,
+};
+
+const CsNodeType CsTimeScaleType = {
+    .sample_type = CS_VALUE_F32,
+    .input_count = 1,
+    .step = time_scale_step,
 };
 
 const CsNodeType CsUnitDelayType = {

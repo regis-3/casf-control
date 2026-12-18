@@ -12,6 +12,9 @@
 
 #include "cs_value.h"
 
+/* Maximum number of values presented to one node during a step. */
+#define CS_MAX_NODE_INPUTS 16u
+
 typedef struct CsNode CsNode;
 
 typedef struct {

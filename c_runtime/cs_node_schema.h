@@ -7,6 +7,7 @@
 #define CS_NODE_SCHEMA_H
 
 #include "cs_execution.h"
+#include "cs_expression.h"
 
 
 typedef struct {
@@ -28,6 +29,7 @@ typedef struct {
     bool (*has_parameter)(const char *name);
     /* Return a live float parameter by its schema field name, or NULL. */
     float *(*parameter)(CsNode *node, const char *name);
+    bool expression;
 } CsNodeSchema;
 
 typedef struct {
@@ -36,10 +38,23 @@ typedef struct {
     size_t size;
 } CsNodeTarget;
 
+/* Resolve a wire-level instruction name to an application-owned node target.
+ * The target storage and schema remain owned by the caller. */
+typedef bool (*CsNodeTargetResolver)(const char *node_name, size_t index,
+                                    CsNodeTarget *target, void *context);
+
 typedef struct {
     CsInstruction *instructions;
     uint32_t *domain_rows;
     size_t instruction_capacity;
+    uint32_t *instruction_inputs;
+    size_t instruction_input_capacity;
+    CsExpressionInstruction *expression_instructions;
+    size_t expression_instruction_capacity;
+    CsExpressionProgram *expression_programs;
+    size_t expression_program_capacity;
+    CsNodeType *expression_types;
+    size_t expression_type_capacity;
     CsDomainDesc *domains;
     size_t domain_capacity;
     const char **signal_names;
@@ -60,6 +75,8 @@ typedef struct {
     CsFloatField *config;
     const char **config_names;
     size_t config_capacity;
+    CsNodeOid *node_oids;
+    size_t node_oid_capacity;
 } CsSchemaStorage;
 
 typedef struct {
@@ -85,8 +102,9 @@ typedef struct {
 
 bool cs_schema_read_boundary(CsArray *reader, CsBoundary *boundary);
 
-/* Load .csn v7 between ticks. Supply one static leaf target per node,
- * in domain and execution order. For v7, storage must also provide config,
+/* Load .csn v9 between ticks. Supply one static leaf target per node,
+ * in domain and execution order. Storage may provide node_oids and must
+ * provide config,
  * config_names, and config_capacity sized for every parameter. Payload and
  * storage must outlive the session. Use separate staging storage and targets
  * to replace a live configuration. */
@@ -94,17 +112,31 @@ bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_
                             const CsNodeTarget *targets, size_t target_count,
                             const CsSchemaStorage *storage);
 
+/* Resolve targets from instruction names, then load the same bounded CSN table.
+ * This permits an application to activate graphs made from the built-in C
+ * operators without hardcoding one target array per artifact. */
+bool cs_schema_session_load_resolved(CsSchemaSession *session, const uint8_t *data, size_t length,
+                                     CsNodeTargetResolver resolver, void *context,
+                                     CsNodeTarget *targets, size_t target_capacity,
+                                     const CsSchemaStorage *storage);
+
 
 /* Resolve a model port name to its instruction-pool slot. */
 bool cs_schema_session_port(const CsSchemaSession *session, bool output, const char *name, uint32_t *slot);
 bool cs_schema_session_domain(const CsSchemaSession *session, const char *name, uint32_t *domain);
 
 extern const CsNodeSchema CsPidSchema;
+extern const CsNodeSchema CsPiSchema;
+extern const CsNodeSchema CsPdSchema;
+extern const CsNodeSchema CsTruncateI32Schema;
 extern const CsNodeSchema CsGainSchema;
+extern const CsNodeSchema CsConstantSchema;
 extern const CsNodeSchema CsSubtractorSchema;
 extern const CsNodeSchema CsClampSchema;
 extern const CsNodeSchema CsAdderSchema;
 extern const CsNodeSchema CsIntegratorSchema;
+extern const CsNodeSchema CsDerivativeSchema;
+extern const CsNodeSchema CsTimeScaleSchema;
 extern const CsNodeSchema CsUnitDelaySchema;
 extern const CsNodeSchema CsRelaySchema;
 #define CS_DECLARE_MATH_SCHEMA(name) extern const CsNodeSchema Cs##name##Schema
@@ -147,5 +179,6 @@ extern const CsNodeSchema CsGreaterThanOrEqualSchema;
 extern const CsNodeSchema CsBooleanAndSchema;
 extern const CsNodeSchema CsBooleanOrSchema;
 extern const CsNodeSchema CsBooleanNotSchema;
+extern const CsNodeSchema CsExpressionSchema;
 
 #endif

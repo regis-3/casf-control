@@ -21,36 +21,47 @@ enum {
 #define CS_STRUCT_MAX_FIELDS 10u
 #define CS_STRUCT_MAX_BYTES 24u
 
+/* Scalar storage is intentionally separate from the byte storage used by
+ * structured values.  A scalar never exposes a misleading fields[] member. */
+typedef union {
+    float f32;
+    double f64;
+    int32_t i32;
+    uint32_t u32;
+    bool boolean;
+} CsSingleValue;
+
+typedef struct {
+    uint8_t bytes[CS_STRUCT_MAX_BYTES];
+} CsStruct;
+
+/* Keep the public CsValue layout compact while naming its two storage modes. */
 typedef struct {
     CsValueType type;
     union {
-        float f32;
-        double f64;
-        int32_t i32;
-        uint32_t u32;
-        bool boolean;
-        uint8_t fields[CS_STRUCT_MAX_BYTES];
+        CsSingleValue scalar;
+        CsStruct structure;
     } as;
 } CsValue;
 
 static inline CsValue cs_f32(float value) {
-    return (CsValue){.type = CS_VALUE_F32, .as.f32 = value};
+    return (CsValue){.type = CS_VALUE_F32, .as.scalar.f32 = value};
 }
 
 static inline CsValue cs_f64(double value) {
-    return (CsValue){.type = CS_VALUE_F64, .as.f64 = value};
+    return (CsValue){.type = CS_VALUE_F64, .as.scalar.f64 = value};
 }
 
 static inline CsValue cs_i32(int32_t value) {
-    return (CsValue){.type = CS_VALUE_I32, .as.i32 = value};
+    return (CsValue){.type = CS_VALUE_I32, .as.scalar.i32 = value};
 }
 
 static inline CsValue cs_u32(uint32_t value) {
-    return (CsValue){.type = CS_VALUE_U32, .as.u32 = value};
+    return (CsValue){.type = CS_VALUE_U32, .as.scalar.u32 = value};
 }
 
 static inline CsValue cs_bool(bool value) {
-    return (CsValue){.type = CS_VALUE_BOOL, .as.boolean = value};
+    return (CsValue){.type = CS_VALUE_BOOL, .as.scalar.boolean = value};
 }
 
 /* The exact little-endian payload size, or zero for an invalid type. */

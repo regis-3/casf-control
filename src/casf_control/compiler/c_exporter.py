@@ -19,16 +19,17 @@ from ..graph.export import operator_config
 from ..models.execution import CdcInstruction, ExecutionTable, Instruction
 from ..models.ports import PortType, SignalValue, StructType, initial_value, validate_value
 from ..numeric import finite_f32
-from ..operators import (PID, Absolute, Adder, ArcCosine, ArcSine, ArcTangent,
+from ..operators import (PD, PI, PID, TruncateI32, Absolute, Adder, ArcCosine, ArcSine, ArcTangent,
                          BooleanAnd, BooleanNot, BooleanOr,
                          InverseHyperbolicCosine, InverseHyperbolicSine, InverseHyperbolicTangent,
-                         Atan2, Ceil, Clamp, Cosine, Divide, Equal, Exponential, Floor,
+                         Atan2, Ceil, Clamp, Constant, Cosine, Divide, Equal, Exponential, Floor,
                          Gain, HyperbolicCosine, HyperbolicSine, HyperbolicTangent,
-                         GreaterThan, GreaterThanOrEqual, Integrator, LessThan, LessThanOrEqual,
+                         GreaterThan, GreaterThanOrEqual, Derivative, Integrator, LessThan, LessThanOrEqual,
                          Log10, Maximum, Minimum, Modulo, Multiplexer, Multiply,
                          NaturalLog, Negate, NotEqual, Power, Relay, Sign, Sine, SquareRoot,
-                         Subtractor, Tangent, UnitDelay)
-from .node_schema import _type_id, encode_sample
+                         Subtractor, Tangent, TimeScale, UnitDelay, Expression)
+from ..operators.expression_ir import compile_expression
+from .node_schema import MAX_NODE_INPUTS, _type_id, encode_sample
 from .models import (
     CLayout,
     CNode,
@@ -39,9 +40,10 @@ from .models import (
     OperatorRow,
     SlotGroup,
     TickRow,
+    NodeOidAddress,
 )
 
-_ARTIFACT_VERSION = 14
+_ARTIFACT_VERSION = 15
 _UINT32_MAX = 2**32 - 1
 _CDC_MODES = {
     "zoh": "CS_CDC_ZOH",
@@ -53,10 +55,17 @@ _CDC_MODES = {
 
 _NODE_TYPES = {
     PID: CNodeType("CsPid", "CsPidType", "params."),
+    PI: CNodeType("CsPi", "CsPiType", "params."),
+    PD: CNodeType("CsPd", "CsPdType", "params."),
+    TruncateI32: CNodeType("CsNode", "CsTruncateI32Type", sample_type=None,
+                           input_types=("f32",), output_type="i32"),
     Gain: CNodeType("CsGain", "CsGainType"),
     Adder: CNodeType("CsNode", "CsAdderType"),
     Clamp: CNodeType("CsClamp", "CsClampType"),
+    Constant: CNodeType("CsConstant", "CsConstantType"),
     Integrator: CNodeType("CsIntegrator", "CsIntegratorType"),
+    Derivative: CNodeType("CsDerivative", "CsDerivativeType"),
+    TimeScale: CNodeType("CsNode", "CsTimeScaleType"),
     Subtractor: CNodeType("CsNode", "CsSubtractorType"),
     UnitDelay: CNodeType("CsUnitDelay", "CsUnitDelayType"),
     Relay: CNodeType("CsNode", "CsRelayType", sample_type=None),
@@ -108,6 +117,7 @@ _NODE_TYPES = {
                          input_types=("bool", "bool"), output_type="bool"),
     BooleanNot: CNodeType("CsNode", "CsBooleanNotType", sample_type=None,
                           input_types=("bool",), output_type="bool"),
+    Expression: CNodeType("CsExpressionNode", "", expression=True),
 }
 
 
@@ -121,6 +131,7 @@ def _layout(plan: ExecutionTable) -> CLayout:
     slot_types = tuple(plan.signal_types[name] for name in plan.names)
     signal_slots = plan.signal_slots
     rows: list[OperatorRow] = []
+    instruction_inputs: list[int] = []
     config: dict[str, InitialValue] = {}
     node_initial_state: list[InitialValue] = []
     node_calls = {row.path: row for row in plan.instructions
@@ -132,7 +143,8 @@ def _layout(plan: ExecutionTable) -> CLayout:
         node_type = _NODE_TYPES.get(type(node))
         if isinstance(node, Relay) and type(node).step is Relay.step:
             node_type = _NODE_TYPES[Relay]
-        if node_type is None or not 1 <= len(call.inputs) <= 3 or len(call.outputs) != 1:
+        min_inputs = 0 if isinstance(node, Constant) else 1
+        if node_type is None or not min_inputs <= len(call.inputs) <= MAX_NODE_INPUTS or len(call.outputs) != 1:
             raise ValueError(f"No C implementation for {call.path} ({node.type_name})")
         shared_type = node_type.sample_type or node_type.output_type or slot_types[call.outputs[0]]
         expected_inputs = node_type.input_types or tuple(shared_type for _ in call.inputs)
@@ -144,8 +156,9 @@ def _layout(plan: ExecutionTable) -> CLayout:
                 (node_type.sample_type is not None and any(
                     slot_types[slot] != node_type.sample_type for slot in (*call.inputs, *call.outputs)))):
             raise ValueError(f"Port types do not match the C operator at {call.path}")
-        native = CNode(f"node_{len(rows)}", node_type)
-        params, state = operator_config(node)
+        expression_program = compile_expression(node.expression) if isinstance(node, Expression) else None
+        native = CNode(f"node_{len(rows)}", node_type, expression_program)
+        params, state = ({}, {}) if expression_program is not None else operator_config(node)
         for name, value in params.items():
             target = f"{native.name}.{node_type.param_prefix}{name}"
             param_path = f"{call.path}.{name}"
@@ -154,7 +167,9 @@ def _layout(plan: ExecutionTable) -> CLayout:
         for name, sample in state.items():
             value = finite_f32(sample, f"{call.path}.{name} initial state")
             node_initial_state.append(InitialValue(f"{native.name}.state.{name}", value))
-        rows.append(OperatorRow(call.path, native, call.inputs, call.outputs[0]))
+        input_offset = len(instruction_inputs)
+        instruction_inputs.extend(call.inputs)
+        rows.append(OperatorRow(call.path, native, call.inputs, call.outputs[0], input_offset))
 
     domain_rows: list[int] = []
     tick_rows: list[TickRow] = []
@@ -195,11 +210,15 @@ def _layout(plan: ExecutionTable) -> CLayout:
         ))
         fifo_size += capacity
     return CLayout(
-        rows=rows, domain_rows=domain_rows, tick_rows=tick_rows, domains=domains,
+        rows=rows, instruction_inputs=tuple(instruction_inputs), domain_rows=domain_rows,
+        tick_rows=tick_rows, domains=domains,
         config=config, node_initial_state=node_initial_state,
         inputs={port: signal_slots[f"in.{port}"] for port in plan.root.input_ports},
         outputs={port: signal_slots[signal] for port, signal in plan.outputs.items()},
         channels=channels, fifo_size=fifo_size, signal_names=plan.names, slot_types=slot_types,
+        node_oids=[NodeOidAddress(path, node.oid_path or ())
+                   for path, node in plan.resolved_pipeline.nodes.items()],
+        scalar_only=not channels and all(slot_type in ("f32", "bool", "i32") for slot_type in slot_types),
     )
 
 
@@ -243,16 +262,16 @@ def _c_value(sample: SignalValue, dtype: PortType) -> str:
     kind = _c_type(dtype)
     if isinstance(dtype, StructType):
         payload = ", ".join(f"0x{byte:02x}" for byte in encode_sample(dtype, sample))
-        return f"{{.type = {kind}, .as.fields = {{{payload}}}}}"
+        return f"{{.type = {kind}, .as = {{.structure = {{.bytes = {{{payload}}}}}}}}}"
     if dtype == "f32":
         value = _c_float(sample)
     elif dtype == "f64":
         value = sample.hex()
     elif dtype == "bool":
-        return f"{{.type = {kind}, .as.boolean = {'true' if sample else 'false'}}}"
+        return f"{{.type = {kind}, .as = {{.scalar = {{.boolean = {'true' if sample else 'false'}}}}}}}"
     else:
         value = str(sample) + ("u" if dtype == "u32" else "")
-    return f"{{.type = {kind}, .as.{dtype} = {value}}}"
+    return f"{{.type = {kind}, .as = {{.scalar = {{.{dtype} = {value}}}}}}}"
 
 
 def _comment(text: str) -> str:

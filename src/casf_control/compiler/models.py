@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from ..models.ports import PortType, SignalValue
 
@@ -21,12 +22,14 @@ class CNodeType:
     sample_type: PortType | None = "f32"
     input_types: tuple[PortType, ...] | None = None
     output_type: PortType | None = None
+    expression: bool = False
 
 
 @dataclass(frozen=True)
 class CNode:
     name: str
     type: CNodeType
+    expression_program: Any = None
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,13 @@ class OperatorRow:
     node: CNode
     inputs: tuple[int, ...]
     output: int
+    input_offset: int = 0
+
+
+@dataclass(frozen=True)
+class NodeOidAddress:
+    path: str
+    components: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -78,6 +88,7 @@ class TickRow:
 @dataclass(frozen=True)
 class CLayout:
     rows: list[OperatorRow]
+    instruction_inputs: tuple[int, ...]
     domain_rows: list[int]
     tick_rows: list[TickRow]
     domains: list[DomainRow]
@@ -89,3 +100,5 @@ class CLayout:
     fifo_size: int
     signal_names: tuple[str, ...]
     slot_types: tuple[PortType, ...]
+    node_oids: list[NodeOidRow]
+    scalar_only: bool

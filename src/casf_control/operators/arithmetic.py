@@ -5,7 +5,7 @@ from __future__ import annotations
 from math import ceil, floor, fmod, pow
 
 from ..runtime.nodes import Node
-from ..numeric import f32
+from ..numeric import f32, finite_f32
 from ._base import _BinaryMath, _UnaryMath
 
 
@@ -75,6 +75,20 @@ class Floor(_UnaryMath):
 class Ceil(_UnaryMath):
     type_name = "Ceil"
     function = staticmethod(ceil)
+
+
+class Constant(Node):
+    type_name = "Constant"
+    input_ports = ()
+    output_ports = ("out",)
+    parameter_names = runtime_parameter_names = ("value",)
+
+    def __init__(self, id: str, value: float = 0.0) -> None:
+        super().__init__(id)
+        self.value = finite_f32(value, "Constant value")
+
+    def step(self, *, dt: float) -> float:  # type: ignore[override]
+        return f32(self.value)
 
 
 class Sign(_UnaryMath):

@@ -30,6 +30,38 @@ typedef struct {
 } CsPid;
 
 typedef struct {
+    float kp;
+    float ki;
+    float i_limit;
+} CsPiParams;
+
+typedef struct {
+    float integral;
+} CsPiState;
+
+typedef struct {
+    CsNode node;
+    CsPiParams params;
+    CsPiState state;
+    CsPiState pending;
+} CsPi;
+
+typedef struct {
+    float kp;
+    float kd;
+} CsPdParams;
+
+typedef struct {
+    CsNode node;
+    CsPdParams params;
+} CsPd;
+
+typedef struct {
+    CsNode node;
+    float value;
+} CsConstant;
+
+typedef struct {
     CsNode node;
     float k;
 } CsGain;
@@ -47,6 +79,17 @@ typedef struct {
 } CsIntegrator;
 
 typedef struct {
+    float prev;
+    float first;
+} CsDerivativeState;
+
+typedef struct {
+    CsNode node;
+    CsDerivativeState state;
+    CsDerivativeState pending;
+} CsDerivative;
+
+typedef struct {
     CsNode node;
     struct { float prev; } state;
     float pending;
@@ -59,11 +102,17 @@ float cs_pid_step(float error, float dt, const CsPidParams *params, CsPidState *
 float cs_gain_step(const CsGain *gain, float input);
 
 extern const CsNodeType CsPidType;
+extern const CsNodeType CsPiType;
+extern const CsNodeType CsPdType;
+extern const CsNodeType CsTruncateI32Type;
 extern const CsNodeType CsGainType;
+extern const CsNodeType CsConstantType;
 extern const CsNodeType CsSubtractorType;
 extern const CsNodeType CsClampType;
 extern const CsNodeType CsAdderType;
 extern const CsNodeType CsIntegratorType;
+extern const CsNodeType CsDerivativeType;
+extern const CsNodeType CsTimeScaleType;
 extern const CsNodeType CsUnitDelayType;
 extern const CsNodeType CsRelayType;
 #define CS_DECLARE_MATH_TYPE(name) extern const CsNodeType Cs##name##Type

@@ -4,8 +4,24 @@
 
 #include "cs_execution.h"
 
+#include "cs_expression.h"
+
 #include <math.h>
 #include <string.h>
+
+void cs_execution_runtime_capabilities(CsRuntimeCapabilities *capabilities)
+{
+    if (!capabilities) return;
+    *capabilities = (CsRuntimeCapabilities){
+        .csn_version = CS_CSN_VERSION,
+        .c_artifact_version = CS_C_ARTIFACT_VERSION,
+        .max_node_inputs = CS_MAX_NODE_INPUTS,
+        .max_expression_instructions = CS_EXPRESSION_MAX_INSTRUCTIONS,
+        .max_expression_stack = CS_EXPRESSION_MAX_STACK,
+        .supports_runtime_table = true,
+        .supports_expression = true,
+    };
+}
 
 static bool cs_resolve_dt(float dt, float minimum, float maximum, float *resolved) {
     if (!isfinite(dt) || dt < 0.0f) return false;
@@ -17,15 +33,84 @@ static bool within(uint32_t offset, uint32_t count, uint32_t total) {
     return offset <= total && count <= total - offset;
 }
 
+static bool instruction_input_slot(const CsExecutionPlan *plan,
+                                   const CsInstruction *instruction,
+                                   uint32_t index, uint32_t *slot) {
+    if (!plan || !instruction || !slot || index >= instruction->input_count ||
+        !within(instruction->input_offset, instruction->input_count,
+                plan->instruction_input_count) || !plan->instruction_inputs)
+        return false;
+    *slot = plan->instruction_inputs[instruction->input_offset + index];
+    return true;
+}
+
 static CsValue zero_value(CsValueType type) {
-    return (CsValue){.type = type, .as.fields = {0}};
+    return (CsValue){.type = type, .as.structure.bytes = {0}};
+}
+
+static bool scalar_backend(const CsExecutionSession *session) {
+    return session && session->scalar_pool && session->pending_scalar_pool;
+}
+
+static bool storage_ready(const CsExecutionSession *session) {
+    if (!session) return false;
+    const bool value_backend = session->pool && session->pending_pool;
+    const bool scalar = scalar_backend(session);
+    return value_backend != scalar;
+}
+
+static bool storage_get(const CsExecutionSession *session, bool pending,
+                        uint32_t slot, CsValue *value) {
+    if (!session || !session->plan || !value || slot >= session->plan->pool_size) return false;
+    if (scalar_backend(session)) {
+        const CsScalarStorage *storage = pending ? session->pending_scalar_pool : session->scalar_pool;
+        return cs_scalar_storage_get(storage, slot, session->plan->slot_types[slot], value);
+    }
+    const CsValue *pool = pending ? session->pending_pool : session->pool;
+    if (!pool) return false;
+    *value = pool[slot];
+    return true;
+}
+
+static bool storage_set(const CsExecutionSession *session, bool pending,
+                        uint32_t slot, CsValue value) {
+    if (!session || !session->plan || slot >= session->plan->pool_size) return false;
+    if (scalar_backend(session)) {
+        CsScalarStorage *storage = pending ? session->pending_scalar_pool : session->scalar_pool;
+        return cs_scalar_storage_set(storage, slot, value);
+    }
+    CsValue *pool = pending ? session->pending_pool : session->pool;
+    if (!pool) return false;
+    pool[slot] = value;
+    return true;
+}
+
+static void storage_zero(const CsExecutionSession *session, bool pending) {
+    if (scalar_backend(session)) {
+        cs_scalar_storage_zero(pending ? session->pending_scalar_pool : session->scalar_pool);
+    } else if (session) {
+        CsValue *pool = pending ? session->pending_pool : session->pool;
+        if (pool) {
+            for (uint32_t i = 0; i < session->plan->pool_size; ++i) pool[i] = (CsValue){0};
+        }
+    }
+}
+
+static bool storage_copy(const CsExecutionSession *session) {
+    if (scalar_backend(session)) {
+        return cs_scalar_storage_copy(session->pending_scalar_pool, session->scalar_pool);
+    }
+    if (!session || !session->pool || !session->pending_pool) return false;
+    memcpy(session->pending_pool, session->pool,
+           session->plan->pool_size * sizeof *session->pool);
+    return true;
 }
 
 static void zero_outputs(CsExecutionSession *pipeline) {
     const CsExecutionPlan *p = pipeline->plan;
     for (uint32_t i = 0; i < p->output_count; ++i) {
         const uint32_t slot = p->output_slots[i];
-        pipeline->pool[slot] = zero_value(p->slot_types[slot]);
+        (void)storage_set(pipeline, false, slot, zero_value(p->slot_types[slot]));
     }
 }
 
@@ -126,10 +211,11 @@ bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
         return false;
     }
     const CsExecutionPlan *p = pipeline->plan;
-    if (!pipeline->pool || !pipeline->pending_pool || pipeline->pool == pipeline->pending_pool ||
+    if (!storage_ready(pipeline) ||
         (pipeline->cdc.channel_count != 0 &&
          (!pipeline->pending_channels || pipeline->pending_channels == pipeline->cdc.states)) ||
         (p->row_count != 0 && p->rows == 0) ||
+        (p->row_count != 0 && !p->instruction_inputs) ||
         (p->row_count != 0 && p->domain_rows == 0) ||
         (p->domain_count != 0 && p->domains == 0) ||
         (p->config_count != 0 && p->config == 0) ||
@@ -137,8 +223,11 @@ bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
         (p->input_count != 0 && p->input_slots == 0) ||
         (p->output_count != 0 && p->output_slots == 0) ||
         (p->pool_size != 0 && !p->slot_types) || pipeline->cdc.slot_types != p->slot_types ||
-        (pipeline->cdc.pool != pipeline->pool || pipeline->cdc.pool_size != p->pool_size ||
-         pipeline->cdc.domain_count != p->domain_count) || !cs_cdc_validate(&pipeline->cdc)) {
+        (pipeline->cdc.channel_count != 0 &&
+         (pipeline->cdc.pool != pipeline->pool || pipeline->cdc.pool_size != p->pool_size)) ||
+        pipeline->cdc.domain_count != p->domain_count ||
+        (scalar_backend(pipeline) && pipeline->cdc.channel_count != 0) ||
+        !cs_cdc_validate(&pipeline->cdc)) {
         return false;
     }
     for (uint32_t i = 0; i < p->config_count; ++i) {
@@ -169,17 +258,19 @@ bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
         const CsInstruction *r = &p->rows[i];
         if (!r->node || !r->node->type || r->output >= p->pool_size) return false;
         const CsNodeType *type = r->node->type;
-        if (!type->step || r->input_count < 1 || r->input_count > 3 ||
+        if (!type->step || r->input_count > CS_MAX_NODE_INPUTS ||
+            !within(r->input_offset, r->input_count, p->instruction_input_count) ||
             r->input_count != type->input_count) return false;
         const CsValueType output_type = p->slot_types[r->output];
         if (type->sample_type != CS_VALUE_EMPTY && output_type != type->sample_type) return false;
         if (type->output_type != CS_VALUE_EMPTY && output_type != type->output_type) return false;
         for (uint32_t j = 0; j < r->input_count; ++j) {
-            if (r->inputs[j] >= p->pool_size) return false;
+            uint32_t slot;
+            if (!instruction_input_slot(p, r, j, &slot) || slot >= p->pool_size) return false;
             const CsValueType expected = type->input_types ? type->input_types[j] :
                 (type->sample_type != CS_VALUE_EMPTY ? type->sample_type :
                  (type->output_type == CS_VALUE_EMPTY ? output_type : CS_VALUE_EMPTY));
-            if (expected != CS_VALUE_EMPTY && p->slot_types[r->inputs[j]] != expected) return false;
+            if (expected != CS_VALUE_EMPTY && p->slot_types[slot] != expected) return false;
         }
     }
     for (uint32_t i = 0; i < p->domain_count; ++i) {
@@ -198,10 +289,34 @@ bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
     return true;
 }
 
+static bool cs_node_oid_equal(const CsNodeOid *left, const CsNodeOid *right) {
+    if (!left || !right || left->component_count == 0 ||
+        left->component_count != right->component_count ||
+        left->component_count > CS_NODE_OID_MAX_COMPONENTS) return false;
+    return memcmp(left->components, right->components,
+                  (size_t)left->component_count * sizeof(left->components[0])) == 0;
+}
+
+bool cs_execution_session_find_node(const CsExecutionSession *session, const CsNodeOid *oid,
+                                    CsNode **node, const char **path) {
+    if (!session || !session->plan || !oid || !node || !session->plan->node_oids) return false;
+    const CsExecutionPlan *plan = session->plan;
+    const uint32_t count = plan->node_oid_count < plan->row_count ? plan->node_oid_count : plan->row_count;
+    for (uint32_t index = 0; index < count; ++index) {
+        if (!cs_node_oid_equal(&plan->node_oids[index], oid)) continue;
+        if (!plan->rows[index].node) return false;
+        *node = plan->rows[index].node;
+        if (path) *path = plan->node_oids[index].path;
+        return true;
+    }
+    return false;
+}
+
 static bool reset_state(CsExecutionSession *pipeline) {
     const CsExecutionPlan *p = pipeline->plan;
     if (!cs_cdc_reset(&pipeline->cdc)) return false;
-    for (uint32_t i = 0; i < p->pool_size; ++i) pipeline->pool[i] = (CsValue){0};
+    storage_zero(pipeline, false);
+    storage_zero(pipeline, true);
     initialize_values(p->node_initial_state, p->node_state_count);
     pipeline->tick = 0;
     pipeline->fault = (CsTickFault){0};
@@ -218,7 +333,7 @@ bool cs_execution_session_init(CsExecutionSession *pipeline) {
 
 void cs_execution_session_reset(CsExecutionSession *pipeline) {
     if (pipeline == 0 || pipeline->plan == 0 ||
-        (pipeline->plan->pool_size != 0 && pipeline->pool == 0)) return;
+        !storage_ready(pipeline)) return;
     (void)reset_state(pipeline);
 }
 
@@ -231,21 +346,22 @@ static bool fail(CsExecutionSession *session, CsTickStatus status, const char *n
 }
 
 static bool evaluate(CsExecutionSession *session, const CsInstruction *instruction, float dt) {
-    CsValue *pool = session->pending_pool;
     CsNode *node = instruction->node;
     const CsNodeType *type = node->type;
-    CsValue inputs[3];
+    CsValue inputs[CS_MAX_NODE_INPUTS];
     for (uint32_t i = 0; i < instruction->input_count; ++i) {
-        const uint32_t slot = instruction->inputs[i];
-        inputs[i] = pool[slot];
+        uint32_t slot;
+        if (!instruction_input_slot(session->plan, instruction, i, &slot))
+            return fail(session, CS_TICK_INVALID_INPUT, instruction->path, 0u);
+        if (!storage_get(session, true, slot, &inputs[i]))
+            return fail(session, CS_TICK_INVALID_INPUT, instruction->path, slot);
         if (!cs_value_valid(inputs[i], session->plan->slot_types[slot]))
             return fail(session, CS_TICK_INVALID_INPUT, instruction->path, slot);
     }
     const CsValue value = type->step(node, inputs, dt);
     if (!cs_value_valid(value, session->plan->slot_types[instruction->output]))
         return fail(session, CS_TICK_INVALID_OUTPUT, instruction->path, instruction->output);
-    pool[instruction->output] = value;
-    return true;
+    return storage_set(session, true, instruction->output, value);
 }
 
 static bool execute_row(CsExecutionSession *session, CsCdcRuntime *pending, CsTickRow row, float dt) {
@@ -261,8 +377,7 @@ static bool execute_row(CsExecutionSession *session, CsCdcRuntime *pending, CsTi
             const CsValue sample = node->node->type->previous_output(node->node);
             if (!cs_value_valid(sample, session->plan->slot_types[node->output]))
                 return fail(session, CS_TICK_INVALID_OUTPUT, node->path, node->output);
-            pending->pool[node->output] = sample;
-            return true;
+            return storage_set(session, true, node->output, sample);
         }
         case CS_TICK_ROW_NODE:
         case CS_TICK_ROW_DELAY_STORE:
@@ -297,7 +412,7 @@ static bool validate_ports(const CsExecutionSession *session, const CsPortValue 
 bool cs_execution_session_step(CsExecutionSession *session, uint32_t domain, float dt, bool has_dt,
                                const CsPortValue *inputs, uint32_t input_count,
                                CsPortValue *outputs, uint32_t output_count) {
-    if (!session || !session->plan || !session->pool || !session->pending_pool) return false;
+    if (!session || !session->plan || !storage_ready(session)) return false;
     const CsExecutionPlan *plan = session->plan;
     session->fault = (CsTickFault){0};
     if (domain >= plan->domain_count)
@@ -316,13 +431,13 @@ bool cs_execution_session_step(CsExecutionSession *session, uint32_t domain, flo
         return true;
     }
 
-    const size_t pool_bytes = plan->pool_size * sizeof *session->pool;
-    CsValue *pool = session->pending_pool;
-    memcpy(pool, session->pool, pool_bytes);
-    for (uint32_t i = 0; i < input_count; ++i) pool[inputs[i].slot] = inputs[i].value;
+    if (!storage_copy(session)) return false;
+    for (uint32_t i = 0; i < input_count; ++i) {
+        if (!storage_set(session, true, inputs[i].slot, inputs[i].value)) return false;
+    }
 
     CsCdcRuntime pending = session->cdc;
-    pending.pool = pool;
+    pending.pool = session->scalar_pool ? NULL : session->pending_pool;
     const size_t channel_bytes = pending.channel_count * sizeof *pending.states;
     if (channel_bytes) {
         pending.states = session->pending_channels;
@@ -337,7 +452,9 @@ bool cs_execution_session_step(CsExecutionSession *session, uint32_t domain, flo
     }
     for (uint32_t i = 0; i < output_count; ++i) {
         const uint32_t slot = outputs[i].slot;
-        if (!cs_value_valid(pool[slot], plan->slot_types[slot]))
+        CsValue value;
+        if (!storage_get(session, true, slot, &value) ||
+            !cs_value_valid(value, plan->slot_types[slot]))
             return fail(session, CS_TICK_INVALID_OUTPUT, NULL, outputs[i].slot);
     }
 
@@ -346,7 +463,9 @@ bool cs_execution_session_step(CsExecutionSession *session, uint32_t domain, flo
     CsTickRow first_write = row;
     for (bool has_write = has_row; has_write; has_write = next_tick_row(session, domain, &cursor, &row)) {
         const uint32_t slot = pending.descs[row.index].src_slot;
-        if (!cs_value_valid(pool[slot], plan->slot_types[slot]))
+        CsValue value;
+        if (!storage_get(session, true, slot, &value) ||
+            !cs_value_valid(value, plan->slot_types[slot]))
             return fail(session, CS_TICK_INVALID_OUTPUT, NULL, slot);
     }
     row = first_write;
@@ -356,15 +475,22 @@ bool cs_execution_session_step(CsExecutionSession *session, uint32_t domain, flo
         CsNode *node = plan->rows[plan->domain_rows[clock->row_offset + i]].node;
         if (node->type->commit) node->type->commit(node);
     }
-    memcpy(session->pool, pool, pool_bytes);
+    if (scalar_backend(session)) {
+        if (!cs_scalar_storage_copy(session->scalar_pool, session->pending_scalar_pool)) return false;
+    } else {
+        const size_t pool_bytes = plan->pool_size * sizeof *session->pool;
+        memcpy(session->pool, session->pending_pool, pool_bytes);
+    }
     if (channel_bytes) memcpy(session->cdc.states, pending.states, channel_bytes);
     ++session->tick;
-    for (uint32_t i = 0; i < output_count; ++i) outputs[i].value = pool[outputs[i].slot];
+    for (uint32_t i = 0; i < output_count; ++i) {
+        if (!storage_get(session, false, outputs[i].slot, &outputs[i].value)) return false;
+    }
     return true;
 }
 
 bool cs_execution_session_set_enabled(CsExecutionSession *session, bool enabled) {
-    if (!session || !session->plan || !session->pool) return false;
+    if (!session || !session->plan || !storage_ready(session)) return false;
     session->enabled = enabled;
     if (!enabled) zero_outputs(session);
     return true;
@@ -374,18 +500,18 @@ bool cs_execution_session_read_signal(const CsExecutionSession *session, const c
     CsValue sample;
     if (!value || !cs_execution_session_read_value(session, name, &sample) || sample.type != CS_VALUE_F32)
         return false;
-    *value = sample.as.f32;
+    *value = sample.as.scalar.f32;
     return true;
 }
 
 bool cs_execution_session_read_value(const CsExecutionSession *session, const char *name, CsValue *value) {
-    if (!session || !session->plan || !session->pool || !name || !value) return false;
+    if (!session || !session->plan || !storage_ready(session) || !name || !value) return false;
     const CsExecutionPlan *plan = session->plan;
     if (!plan->signal_names) return false;
     for (uint32_t slot = 0; slot < plan->pool_size; ++slot) {
         if (strcmp(name, plan->signal_names[slot]) == 0 &&
-            cs_value_valid(session->pool[slot], plan->slot_types[slot])) {
-            *value = session->pool[slot];
+            storage_get(session, false, slot, value) &&
+            cs_value_valid(*value, plan->slot_types[slot])) {
             return true;
         }
     }
@@ -405,14 +531,14 @@ bool cs_execution_session_read_channel(const CsExecutionSession *session, const 
 }
 
 bool cs_execution_session_set_input(CsExecutionSession *pipeline, uint32_t slot, CsValue value) {
-    if (pipeline == 0 || pipeline->plan == 0 || pipeline->pool == 0) {
+    if (pipeline == 0 || pipeline->plan == 0 || !storage_ready(pipeline)) {
         return false;
     }
     const CsExecutionPlan *p = pipeline->plan;
     if (!slot_in_list(slot, p->input_slots, p->input_count) || !cs_value_valid(value, p->slot_types[slot])) {
         return false;
     }
-    pipeline->pool[slot] = value;
+    if (!storage_set(pipeline, false, slot, value)) return false;
     for (uint32_t i = 0; i < pipeline->cdc.channel_count; ++i) {
         if (buffered_input(&pipeline->cdc.descs[i], slot)) cs_cdc_write(&pipeline->cdc, i);
     }
@@ -420,15 +546,15 @@ bool cs_execution_session_set_input(CsExecutionSession *pipeline, uint32_t slot,
 }
 
 bool cs_execution_session_get_output(const CsExecutionSession *pipeline, uint32_t slot, CsValue *value) {
-    if (value == 0 || pipeline == 0 || pipeline->plan == 0 || pipeline->pool == 0) {
+    if (value == 0 || pipeline == 0 || pipeline->plan == 0 || !storage_ready(pipeline)) {
         return false;
     }
     const CsExecutionPlan *p = pipeline->plan;
     if (!slot_in_list(slot, p->output_slots, p->output_count)) {
         return false;
     }
-    if (!cs_value_valid(pipeline->pool[slot], p->slot_types[slot])) return false;
-    *value = pipeline->pool[slot];
+    if (!storage_get(pipeline, false, slot, value) ||
+        !cs_value_valid(*value, p->slot_types[slot])) return false;
     return true;
 }
 

@@ -15,6 +15,9 @@ class CNodeTableTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             model = load_pipeline(CONFIG, resolve_type={"PID": PID, "Gain": Gain}.get)
+            model.oid = 1
+            model.children["gain"].oid = 2
+            model.children["pid"].oid = 3
             schema = export_node_schema(model, work / "controller.csn")
             model.children["gain"].k = 3.0
             changed = export_node_schema(model, work / "changed.csn")
@@ -37,7 +40,7 @@ static bool step(CsSchemaSession *session, float input, float dt, float *output)
     CsPortValue outputs = {.slot = out};
     if (!cs_execution_session_step(&session->execution, 0, dt, true, &inputs, 1, &outputs, 1)) return false;
     assert(outputs.value.type == CS_VALUE_F32);
-    *output = outputs.value.as.f32;
+    *output = outputs.value.as.scalar.f32;
     return true;
 }
 
@@ -72,6 +75,7 @@ int main(int argc, char **argv) {
     static CsPid pid;
     static CsSchemaSession session;
     static CsInstruction instructions[2];
+    static uint32_t instruction_inputs[2 * CS_MAX_NODE_INPUTS];
     static uint32_t rows[2], inputs[1], outputs[1];
     static CsDomainDesc domains[1];
     static const char *names[4];
@@ -79,19 +83,40 @@ int main(int argc, char **argv) {
     static CsValue pool[4], pending[4];
     static CsFloatField config[6];
     static const char *config_names[6];
+    static CsNodeOid node_oids[2];
     const CsNodeTarget targets[] = {
         {.node = &pid.node, .schema = &CsPidSchema, .size = sizeof pid},
         {.node = &gain.node, .schema = &CsGainSchema, .size = sizeof gain},
     };
     const CsSchemaStorage storage = {
         .instructions = instructions, .domain_rows = rows, .instruction_capacity = 2,
+        .instruction_inputs = instruction_inputs,
+        .instruction_input_capacity = sizeof instruction_inputs / sizeof instruction_inputs[0],
         .domains = domains, .domain_capacity = 1, .signal_names = names, .slot_types = types,
         .pool = pool, .pending_pool = pending, .slot_capacity = 4,
         .input_slots = inputs, .input_capacity = 1, .output_slots = outputs, .output_capacity = 1,
         .config = config, .config_names = config_names, .config_capacity = 6,
+        .node_oids = node_oids, .node_oid_capacity = 2,
     };
     const size_t length = read_schema(argv[1], data, sizeof data);
     assert(cs_schema_session_load(&session, data, length, targets, ARRAY_SIZE(targets), &storage));
+    for (size_t i = 0; i < 2; ++i) {
+        if (strcmp(node_oids[i].path, "PidGainController.pid") == 0) {
+            assert(node_oids[i].component_count == 2);
+            assert(node_oids[i].components[0] == 1u && node_oids[i].components[1] == 3u);
+        } else if (strcmp(node_oids[i].path, "PidGainController.gain") == 0) {
+            assert(node_oids[i].component_count == 2);
+            assert(node_oids[i].components[0] == 1u && node_oids[i].components[1] == 2u);
+        } else {
+            assert(!"unexpected node OID path");
+        }
+    }
+    CsNodeOid pid_oid = {.component_count = 2u, .components = {1u, 3u}};
+    CsNode *resolved_node = NULL;
+    const char *resolved_path = NULL;
+    assert(cs_execution_session_find_node(&session.execution, &pid_oid, &resolved_node, &resolved_path));
+    assert(resolved_node == &pid.node);
+    assert(resolved_path && strcmp(resolved_path, "PidGainController.pid") == 0);
     assert(cs_execution_session_signal_count(&session.execution) == 3);
     const char *metadata_name = NULL;
     CsValueType metadata_type = CS_VALUE_EMPTY;
@@ -166,6 +191,7 @@ int main(int argc, char **argv) {
     static CsGain producer, consumer;
     static CsSchemaSession session;
     static CsInstruction instructions[2];
+    static uint32_t instruction_inputs[2 * CS_MAX_NODE_INPUTS];
     static uint32_t rows[2], inputs[1], outputs[1];
     static CsDomainDesc domains[2];
     static const char *names[4];
@@ -181,6 +207,8 @@ int main(int argc, char **argv) {
     };
     const CsSchemaStorage storage = {
         .instructions = instructions, .domain_rows = rows, .instruction_capacity = 2,
+        .instruction_inputs = instruction_inputs,
+        .instruction_input_capacity = sizeof instruction_inputs / sizeof instruction_inputs[0],
         .domains = domains, .domain_capacity = 2, .signal_names = names, .slot_types = types,
         .pool = pool, .pending_pool = pending, .slot_capacity = 4,
         .input_slots = inputs, .input_capacity = 1, .output_slots = outputs, .output_capacity = 1,
@@ -197,7 +225,7 @@ int main(int argc, char **argv) {
     assert(cs_execution_session_step(&session.execution, fast, 0.0f, true, &sample, 1, NULL, 0));
     CsPortValue result = {.slot = output};
     assert(cs_execution_session_step(&session.execution, slow, 0.0f, true, NULL, 0, &result, 1));
-    assert(result.value.type == CS_VALUE_F32 && result.value.as.f32 == 2.0f);
+    assert(result.value.type == CS_VALUE_F32 && result.value.as.scalar.f32 == 2.0f);
     return 0;
 }
 ''', encoding="utf-8")

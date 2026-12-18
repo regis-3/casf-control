@@ -46,6 +46,27 @@ static bool pid_init(CsNode *node, const CsNodeConfig *config) {
     return true;
 }
 
+static bool pi_init(CsNode *node, const CsNodeConfig *config) {
+    CsPi pi = {.params = {.kp = 1.0f, .i_limit = 1e9f}};
+    const Field parameters[] = {
+        {"kp", &pi.params.kp}, {"ki", &pi.params.ki}, {"i_limit", &pi.params.i_limit},
+    };
+    const Field state[] = {{"integral", &pi.state.integral}};
+    if (!read_fields(config->params, parameters, sizeof parameters / sizeof parameters[0]) ||
+        !read_fields(config->initial_state, state, 1) || pi.params.i_limit < 0.0f) return false;
+    if (node) *(CsPi *)node = pi;
+    return true;
+}
+
+static bool pd_init(CsNode *node, const CsNodeConfig *config) {
+    CsPd pd = {.params = {.kp = 1.0f}};
+    const Field parameters[] = {{"kp", &pd.params.kp}, {"kd", &pd.params.kd}};
+    if (config->initial_state.count ||
+        !read_fields(config->params, parameters, sizeof parameters / sizeof parameters[0])) return false;
+    if (node) *(CsPd *)node = pd;
+    return true;
+}
+
 static bool gain_init(CsNode *node, const CsNodeConfig *config) {
     CsGain gain = {.k = 1.0f};
     const Field parameter = {"k", &gain.k};
@@ -54,9 +75,66 @@ static bool gain_init(CsNode *node, const CsNodeConfig *config) {
     return true;
 }
 
+static bool constant_init(CsNode *node, const CsNodeConfig *config) {
+    CsConstant constant = {0};
+    const Field value = {"value", &constant.value};
+    if (config->initial_state.count || !read_fields(config->params, &value, 1)) return false;
+    if (node) *(CsConstant *)node = constant;
+    return true;
+}
+
+static float *constant_parameter(CsNode *node, const char *name) {
+    return !strcmp(name, "value") ? &((CsConstant *)node)->value : NULL;
+}
+
+static bool constant_has_parameter(const char *name) { return !strcmp(name, "value"); }
+
 static bool stateless_init(CsNode *node, const CsNodeConfig *config) {
     (void)node;
     return config->params.count == 0 && config->initial_state.count == 0;
+}
+
+static bool expression_opcode_valid(uint8_t opcode) {
+    return opcode <= CS_EXPR_CALL;
+}
+
+static bool read_expression(CsArray data, const CsSchemaStorage *storage,
+                            uint16_t index, uint32_t input_count,
+                            const CsNodeSchema *schema) {
+    uint16_t instruction_count;
+    const uint8_t *max_stack;
+    if (!schema->expression) return data.count == 0;
+    if (!storage->expression_instructions || !storage->expression_programs ||
+        !storage->expression_types || index >= storage->expression_program_capacity ||
+        index >= storage->expression_type_capacity ||
+        !cs_wire_u16(&data, &instruction_count) ||
+        !instruction_count || instruction_count > CS_EXPRESSION_MAX_INSTRUCTIONS ||
+        !(max_stack = cs_wire_take(&data, 1)) ||
+        !*max_stack || *max_stack > CS_EXPRESSION_MAX_STACK ||
+        instruction_count > storage->expression_instruction_capacity) return false;
+    CsExpressionInstruction *instructions =
+        &storage->expression_instructions[index * storage->expression_instruction_capacity];
+    for (uint16_t instruction = 0; instruction < instruction_count; ++instruction) {
+        const uint8_t *opcode = cs_wire_take(&data, 1);
+        uint16_t argument;
+        float constant;
+        if (!opcode || !expression_opcode_valid(*opcode) ||
+            !cs_wire_u16(&data, &argument) || !cs_wire_f32(&data, &constant) ||
+            !isfinite(constant)) return false;
+        instructions[instruction] = (CsExpressionInstruction){
+            .opcode = *opcode, .argument = argument, .constant = constant,
+        };
+    }
+    if (data.count || instructions[instruction_count - 1u].opcode != CS_EXPR_END) return false;
+    storage->expression_programs[index] = (CsExpressionProgram){
+        .instructions = instructions, .instruction_count = instruction_count,
+        .max_stack = *max_stack,
+    };
+    storage->expression_types[index] = (CsNodeType){
+        .sample_type = CS_VALUE_F32, .input_count = input_count,
+        .step = cs_expression_node_step,
+    };
+    return true;
 }
 
 static bool clamp_init(CsNode *node, const CsNodeConfig *config) {
@@ -78,6 +156,17 @@ static bool integrator_init(CsNode *node, const CsNodeConfig *config) {
     return true;
 }
 
+static bool derivative_init(CsNode *node, const CsNodeConfig *config) {
+    CsDerivative derivative = {0};
+    const Field state[] = {
+        {"prev", &derivative.state.prev}, {"first", &derivative.state.first},
+    };
+    if (config->params.count ||
+        !read_fields(config->initial_state, state, sizeof state / sizeof state[0])) return false;
+    if (node) *(CsDerivative *)node = derivative;
+    return true;
+}
+
 static bool unit_delay_init(CsNode *node, const CsNodeConfig *config) {
     CsUnitDelay delay = {0};
     const Field initial = {"prev", &delay.state.prev};
@@ -95,6 +184,19 @@ static float *pid_parameter(CsNode *node, const char *name) {
     if (!strcmp(name, "d_tau")) return &p->params.d_tau;
     return NULL;
 }
+static float *pi_parameter(CsNode *node, const char *name) {
+    CsPi *p = (CsPi *)node;
+    if (!strcmp(name, "kp")) return &p->params.kp;
+    if (!strcmp(name, "ki")) return &p->params.ki;
+    if (!strcmp(name, "i_limit")) return &p->params.i_limit;
+    return NULL;
+}
+static float *pd_parameter(CsNode *node, const char *name) {
+    CsPd *p = (CsPd *)node;
+    if (!strcmp(name, "kp")) return &p->params.kp;
+    if (!strcmp(name, "kd")) return &p->params.kd;
+    return NULL;
+}
 static float *gain_parameter(CsNode *node, const char *name) {
     return !strcmp(name, "k") ? &((CsGain *)node)->k : NULL;
 }
@@ -107,6 +209,12 @@ static float *integrator_parameter(CsNode *node, const char *name) {
 static bool pid_has_parameter(const char *name) {
     return !strcmp(name, "kp") || !strcmp(name, "ki") || !strcmp(name, "kd") ||
            !strcmp(name, "i_limit") || !strcmp(name, "d_tau");
+}
+static bool pi_has_parameter(const char *name) {
+    return !strcmp(name, "kp") || !strcmp(name, "ki") || !strcmp(name, "i_limit");
+}
+static bool pd_has_parameter(const char *name) {
+    return !strcmp(name, "kp") || !strcmp(name, "kd");
 }
 static bool gain_has_parameter(const char *name) { return !strcmp(name, "k"); }
 static bool clamp_has_parameter(const char *name) { return !strcmp(name, "limit"); }
@@ -239,6 +347,7 @@ static bool read_channels(CsArray data, const CsSchemaStorage *storage, const Co
 
 static bool read_instructions(CsArray data, const CsNodeTarget *targets, const Counts *counts,
                               const CsSchemaStorage *storage, bool apply) {
+    uint32_t input_used = 0u;
     for (uint16_t i = 0; i < counts->instructions; ++i) {
         const CsNodeTarget *target = &targets[i];
         const CsNodeSchema *schema = target->schema;
@@ -247,20 +356,33 @@ static bool read_instructions(CsArray data, const CsNodeTarget *targets, const C
         const CsNodeType *type = schema->type;
         const char *path = cs_wire_name(&data);
         const char *name = cs_wire_name(&data);
+        CsNodeOid oid = {.path = path};
+        const uint8_t *oid_count = cs_wire_take(&data, 1);
+        if (!oid_count || *oid_count > CS_NODE_OID_MAX_COMPONENTS) return false;
+        oid.component_count = *oid_count;
+        for (uint8_t component = 0; component < oid.component_count; ++component)
+            if (!cs_wire_u16(&data, &oid.components[component])) return false;
+        if (apply && oid.component_count &&
+            (!storage->node_oids || i >= storage->node_oid_capacity)) return false;
         const uint8_t *size = cs_wire_take(&data, 1);
         if (!path || !name || !size || strcmp(name, schema->name) != 0 || !type->step ||
-            *size < 1 || *size > 3 || *size != type->input_count) return false;
+            *size > CS_MAX_NODE_INPUTS || (!schema->expression && *size != type->input_count)) return false;
         CsInstruction instruction = {.node = target->node, .path = path, .input_count = *size};
+        uint32_t slots[CS_MAX_NODE_INPUTS];
         for (uint8_t j = 0; j < *size; ++j) {
             uint16_t slot;
             if (!cs_wire_u16(&data, &slot) || slot >= counts->slots) return false;
-            instruction.inputs[j] = slot;
+            slots[j] = slot;
         }
         uint16_t output;
         CsNodeConfig config;
+        CsArray expression;
         if (!cs_wire_u16(&data, &output) || output >= counts->slots || output < counts->inputs ||
-            !cs_wire_block(&data, &config.params) || !cs_wire_block(&data, &config.initial_state))
+            !cs_wire_block(&data, &config.params) || !cs_wire_block(&data, &config.initial_state) ||
+            !cs_wire_block(&data, &expression) ||
+            !read_expression(expression, storage, i, *size, schema))
             return false;
+        if (schema->expression) type = &storage->expression_types[i];
         const CsValueType output_type = storage->slot_types[output];
         if (type->sample_type != CS_VALUE_EMPTY && type->sample_type != output_type) return false;
         if (type->output_type != CS_VALUE_EMPTY && type->output_type != output_type) return false;
@@ -268,13 +390,25 @@ static bool read_instructions(CsArray data, const CsNodeTarget *targets, const C
             const CsValueType expected = type->input_types ? type->input_types[j] :
                 (type->sample_type != CS_VALUE_EMPTY ? type->sample_type :
                  (type->output_type == CS_VALUE_EMPTY ? output_type : CS_VALUE_EMPTY));
-            if (expected != CS_VALUE_EMPTY && storage->slot_types[instruction.inputs[j]] != expected)
+            if (expected != CS_VALUE_EMPTY && storage->slot_types[slots[j]] != expected)
                 return false;
         }
         if (!schema->init(apply ? target->node : NULL, &config)) return false;
         if (apply) {
             target->node->type = type;
+            if (schema->expression) {
+                CsExpressionNode *expression_node = (CsExpressionNode *)target->node;
+                expression_node->program = &storage->expression_programs[i];
+            }
+            if (storage->node_oids && i < storage->node_oid_capacity)
+                storage->node_oids[i] = oid;
         } else {
+            if (!storage->instruction_inputs || *size > storage->instruction_input_capacity ||
+                input_used > storage->instruction_input_capacity - *size) return false;
+            instruction.input_offset = input_used;
+            for (uint8_t j = 0; j < *size; ++j)
+                storage->instruction_inputs[input_used + j] = slots[j];
+            input_used += *size;
             for (uint16_t j = 0; j < i; ++j) {
                 if (target->node == targets[j].node || strcmp(path, storage->instructions[j].path) == 0)
                     return false;
@@ -328,7 +462,7 @@ static bool valid_wiring(const CsSchemaStorage *s, const Counts *c, const CsNode
             if (s->channels[j].dst_slot == row->output) return false;
         }
         for (uint32_t j = 0; j < row->input_count; ++j) {
-            if (!can_read(s, c, targets, row->inputs[j], domain, i)) return false;
+            if (!can_read(s, c, targets, s->instruction_inputs[row->input_offset + j], domain, i)) return false;
         }
     }
     return true;
@@ -341,7 +475,7 @@ static bool valid_storage(const CsSchemaStorage *s, const Counts *c) {
            s->slot_capacity >= c->slots && (!c->slots || (s->signal_names && s->slot_types)) &&
            s->pool && s->pending_pool && s->pool != s->pending_pool &&
            s->instruction_capacity >= c->instructions &&
-           (!c->instructions || (s->instructions && s->domain_rows)) &&
+           (!c->instructions || (s->instructions && s->domain_rows && s->instruction_inputs)) &&
            s->channel_capacity >= c->channels &&
            (!c->channels || (s->channels && s->states && s->pending_states && s->states != s->pending_states)) &&
            (!s->fifo_capacity || s->fifo);
@@ -385,7 +519,7 @@ static bool validate_config_metadata(CsArray data, const CsSchemaStorage *storag
 bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_t length,
                             const CsNodeTarget *targets, size_t target_count,
                             const CsSchemaStorage *storage) {
-    static const uint8_t header[] = {'C', 'S', 'N', 7};
+    static const uint8_t header[] = {'C', 'S', 'N', 9};
     if (!session || !data || length < sizeof header || !storage || (target_count && !targets) ||
         memcmp(data, header, sizeof header) != 0) return false;
 
@@ -443,10 +577,19 @@ bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_
     }
     if (config_count != declared_config_count) return false;
 
+    uint32_t instruction_input_count = 0u;
+    for (uint16_t i = 0; i < c.instructions; ++i)
+        instruction_input_count += storage->instructions[i].input_count;
+
     CsSchemaSession next = {
         .model = model, .unit = unit, .boundary_cdc = boundary, .output_ports = outputs,
         .plan = {
-            .rows = storage->instructions, .row_count = c.instructions, .domain_rows = storage->domain_rows,
+            .rows = storage->instructions, .row_count = c.instructions,
+            .instruction_inputs = storage->instruction_inputs,
+            .instruction_input_count = instruction_input_count,
+            .domain_rows = storage->domain_rows,
+            .node_oids = storage->node_oids,
+            .node_oid_count = storage->node_oids ? c.instructions : 0u,
             .domains = storage->domains, .domain_count = c.domains,
             .input_slots = storage->input_slots, .input_count = c.inputs,
             .output_slots = storage->output_slots, .output_count = c.outputs,
@@ -467,6 +610,58 @@ bool cs_schema_session_load(CsSchemaSession *session, const uint8_t *data, size_
     *session = next;
     session->execution.plan = &session->plan;
     return true;
+}
+
+static bool resolve_targets_from_schema(const uint8_t *data, size_t length,
+                                        CsNodeTargetResolver resolver, void *context,
+                                        CsNodeTarget *targets, size_t target_capacity,
+                                        size_t *target_count) {
+    static const uint8_t header[] = {'C', 'S', 'N', 9};
+    CsArray reader;
+    uint16_t domains, inputs, outputs, instructions, slots, channels;
+    CsArray ignored;
+    if (!data || length < sizeof header || !resolver || !targets || !target_count ||
+        memcmp(data, header, sizeof header) != 0) return false;
+    reader = (CsArray){.items = data + sizeof header, .count = length - sizeof header};
+    if (!cs_wire_name(&reader) || !cs_wire_text(&reader) ||
+        !cs_wire_u16(&reader, &domains) || !domains ||
+        !cs_wire_u16(&reader, &inputs) || !cs_wire_u16(&reader, &outputs) ||
+        !cs_wire_u16(&reader, &instructions) || !instructions ||
+        !cs_wire_u16(&reader, &slots) || slots < inputs ||
+        !cs_wire_u16(&reader, &channels) || instructions > target_capacity) return false;
+    (void)domains; (void)outputs; (void)slots; (void)channels;
+    for (uint8_t index = 0; index < 6u; ++index)
+        if (!cs_wire_block(&reader, &ignored)) return false;
+    for (uint16_t index = 0; index < instructions; ++index) {
+        const char *path = cs_wire_name(&reader);
+        const char *name = cs_wire_name(&reader);
+        const uint8_t *oid_count = cs_wire_take(&reader, 1);
+        const uint8_t *input_count = cs_wire_take(&reader, 1);
+        uint16_t slot;
+        if (!path || !name || !oid_count || *oid_count > CS_NODE_OID_MAX_COMPONENTS ||
+            !cs_wire_take(&reader, (size_t)*oid_count * sizeof(uint16_t)) ||
+            !input_count || *input_count > CS_MAX_NODE_INPUTS ||
+            !resolver(name, index, &targets[index], context) || !targets[index].schema ||
+            !targets[index].node || targets[index].size < targets[index].schema->size ||
+            !cs_wire_u16(&reader, &slot)) return false;
+        for (uint8_t input = 1u; input < *input_count; ++input)
+            if (!cs_wire_u16(&reader, &slot)) return false;
+        if (!cs_wire_u16(&reader, &slot) || !cs_wire_block(&reader, &ignored) ||
+            !cs_wire_block(&reader, &ignored) || !cs_wire_block(&reader, &ignored)) return false;
+    }
+    if (reader.count != 0u) return false;
+    *target_count = instructions;
+    return true;
+}
+
+bool cs_schema_session_load_resolved(CsSchemaSession *session, const uint8_t *data, size_t length,
+                                     CsNodeTargetResolver resolver, void *context,
+                                     CsNodeTarget *targets, size_t target_capacity,
+                                     const CsSchemaStorage *storage) {
+    size_t target_count = 0;
+    if (!resolve_targets_from_schema(data, length, resolver, context, targets,
+                                     target_capacity, &target_count)) return false;
+    return cs_schema_session_load(session, data, length, targets, target_count, storage);
 }
 
 bool cs_schema_session_port(const CsSchemaSession *session, bool output, const char *name, uint32_t *slot) {
@@ -508,9 +703,26 @@ const CsNodeSchema CsPidSchema = {
     .name = "PID", .size = sizeof(CsPid), .type = &CsPidType, .init = pid_init,
     .has_parameter = pid_has_parameter, .parameter = pid_parameter,
 };
+const CsNodeSchema CsPiSchema = {
+    .name = "PI", .size = sizeof(CsPi), .type = &CsPiType, .init = pi_init,
+    .has_parameter = pi_has_parameter, .parameter = pi_parameter,
+};
+const CsNodeSchema CsPdSchema = {
+    .name = "PD", .size = sizeof(CsPd), .type = &CsPdType, .init = pd_init,
+    .has_parameter = pd_has_parameter, .parameter = pd_parameter,
+};
+const CsNodeSchema CsTruncateI32Schema = {
+    .name = "TruncateI32", .size = sizeof(CsNode), .type = &CsTruncateI32Type,
+    .init = stateless_init,
+};
 const CsNodeSchema CsGainSchema = {
     .name = "Gain", .size = sizeof(CsGain), .type = &CsGainType, .init = gain_init,
     .has_parameter = gain_has_parameter, .parameter = gain_parameter,
+};
+const CsNodeSchema CsConstantSchema = {
+    .name = "Constant", .size = sizeof(CsConstant), .type = &CsConstantType,
+    .init = constant_init, .has_parameter = constant_has_parameter,
+    .parameter = constant_parameter,
 };
 const CsNodeSchema CsSubtractorSchema = {
     .name = "Subtractor", .size = sizeof(CsNode), .type = &CsSubtractorType, .init = stateless_init,
@@ -525,6 +737,14 @@ const CsNodeSchema CsAdderSchema = {
 const CsNodeSchema CsIntegratorSchema = {
     .name = "Integrator", .size = sizeof(CsIntegrator), .type = &CsIntegratorType, .init = integrator_init,
     .has_parameter = integrator_has_parameter, .parameter = integrator_parameter,
+};
+const CsNodeSchema CsDerivativeSchema = {
+    .name = "Derivative", .size = sizeof(CsDerivative), .type = &CsDerivativeType,
+    .init = derivative_init,
+};
+const CsNodeSchema CsTimeScaleSchema = {
+    .name = "TimeScale", .size = sizeof(CsNode), .type = &CsTimeScaleType,
+    .init = stateless_init,
 };
 const CsNodeSchema CsUnitDelaySchema = {
     .name = "UnitDelay", .size = sizeof(CsUnitDelay), .type = &CsUnitDelayType, .init = unit_delay_init,
@@ -580,4 +800,13 @@ CS_MATH_SCHEMA(BooleanNot);
 
 const CsNodeSchema CsMultiplexerSchema = {
     .name = "Multiplexer", .size = sizeof(CsNode), .type = &CsMultiplexerType, .init = stateless_init,
+};
+
+static const CsNodeType cs_expression_schema_type = {
+    .sample_type = CS_VALUE_F32, .input_count = 0, .step = cs_expression_node_step,
+};
+
+const CsNodeSchema CsExpressionSchema = {
+    .name = "Expression", .size = sizeof(CsExpressionNode),
+    .type = &cs_expression_schema_type, .init = stateless_init, .expression = true,
 };

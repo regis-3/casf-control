@@ -30,6 +30,7 @@ int main(int argc, char **argv) {
     };
     static CsSchemaSession session;
     static CsInstruction instructions[2];
+static uint32_t instruction_inputs[2 * CS_MAX_NODE_INPUTS];
     static uint32_t rows[2], inputs[1], outputs[1];
     static CsDomainDesc domains[1];
     static const char *names[3];
@@ -39,6 +40,8 @@ int main(int argc, char **argv) {
     static const char *config_names[2];
     const CsSchemaStorage storage = {
         .instructions = instructions, .domain_rows = rows, .instruction_capacity = 2,
+        .instruction_inputs = instruction_inputs,
+        .instruction_input_capacity = sizeof instruction_inputs / sizeof instruction_inputs[0],
         .domains = domains, .domain_capacity = 1,
         .signal_names = names, .slot_types = types, .pool = pool, .pending_pool = pending, .slot_capacity = 3,
         .input_slots = inputs, .input_capacity = 1, .output_slots = outputs, .output_capacity = 1,
@@ -60,6 +63,6 @@ int main(int argc, char **argv) {
         fputs("domain tick failed\n", stderr);
         return 1;
     }
-    printf("command=%.1f\n", (double)output.value.as.f32);
-    return output.value.as.f32 == 2.5f ? 0 : 1;
+    printf("command=%.1f\n", (double)output.value.as.scalar.f32);
+    return output.value.as.scalar.f32 == 2.5f ? 0 : 1;
 }

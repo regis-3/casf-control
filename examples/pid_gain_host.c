@@ -10,6 +10,6 @@ int main(void) {
         output.value.type != CS_VALUE_F32) {
         return 1;
     }
-    printf("command=%.1f\n", (double)output.value.as.f32);
-    return output.value.as.f32 == 2.5f ? 0 : 1;
+    printf("command=%.1f\n", (double)output.value.as.scalar.f32);
+    return output.value.as.scalar.f32 == 2.5f ? 0 : 1;
 }

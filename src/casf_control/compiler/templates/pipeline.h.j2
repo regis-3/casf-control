@@ -29,5 +29,6 @@ bool {{ symbol }}_write_input(uint32_t slot, CsValue value);
 /* Apply an entire batch between ticks. Use the generated CONFIG_* indices. */
 bool {{ symbol }}_apply_config(const CsConfigUpdate *updates, uint32_t count);
 bool {{ symbol }}_get_config(uint32_t index, float *value);
+const CsNodeOid *{{ symbol }}_node_oids(uint32_t *count);
 
 #endif

@@ -49,6 +49,54 @@ class Integrator(Node):
         self.value = as_f32(snapshot, "Integrator value")
 
 
+class Derivative(Node):
+    """Finite difference with an explicit first-sample state boundary."""
+
+    type_name = "Derivative"
+    input_ports = ("in",)
+    output_ports = ("out",)
+    state_float_type = "f32"
+    initial_fields = {"prev": "initial", "first": "initial_first"}
+
+    def __init__(self, id: str, initial: float = 0.0, initial_first: float = 1.0) -> None:
+        super().__init__(id)
+        self.initial = finite_f32(initial, "Derivative initial")
+        self.initial_first = finite_f32(initial_first, "Derivative initial_first")
+        self.previous = f32(self.initial)
+        self.first = f32(self.initial_first)
+
+    def step(self, value: float, *, dt: float) -> float:  # type: ignore[override]
+        value = as_f32(value, "Derivative input")
+        dt = f32(_limit(dt, "Derivative dt"))
+        if dt <= 0.0:
+            return 0.0
+        if self.first != 0.0:
+            result = 0.0
+            self.first = 0.0
+        else:
+            result = f32((value - self.previous) / dt)
+        self.previous = value
+        return as_f32(result, "Derivative output")
+
+    def snapshot(self) -> dict[str, float]:
+        return {"prev": self.previous, "first": self.first}
+
+    def restore(self, snapshot: dict[str, float]) -> None:
+        self.previous = as_f32(snapshot["prev"], "Derivative previous")
+        self.first = as_f32(snapshot["first"], "Derivative first")
+
+
+class TimeScale(Node):
+    """Multiply a signal by the elapsed time of the current tick."""
+
+    type_name = "TimeScale"
+    input_ports = ("in",)
+    output_ports = ("out",)
+
+    def step(self, value: float, *, dt: float) -> float:  # type: ignore[override]
+        return as_f32(f32(value) * f32(_limit(dt, "TimeScale dt")), "TimeScale output")
+
+
 class Gain(Node):
     type_name = "Gain"
     input_ports = ("in",)
@@ -149,6 +197,80 @@ class PID(Node):
             previous_error=as_f32(snapshot["previous_error"], "PID previous error"),
             derivative=as_f32(snapshot["derivative"], "PID derivative"),
         )
+
+
+class PI(Node):
+    """Parallel PI controller with a bounded integral state."""
+
+    type_name = "PI"
+    input_ports = ("in",)
+    output_ports = ("out",)
+    parameter_names = runtime_parameter_names = ("kp", "ki", "i_limit")
+    nonnegative_parameters = ("i_limit",)
+    state_float_type = "f32"
+    initial_fields = {"integral": "initial_integral"}
+
+    def __init__(self, id: str, *, kp: float = 1.0, ki: float = 0.0,
+                 i_limit: float = 1e9, initial_integral: float = 0.0) -> None:
+        super().__init__(id)
+        self.kp = finite_f32(kp, "PI kp")
+        self.ki = finite_f32(ki, "PI ki")
+        self.i_limit = _limit(i_limit, "PI i_limit")
+        self.initial_integral = finite_f32(initial_integral, "PI initial integral")
+        self.integral = f32(self.initial_integral)
+
+    def step(self, error: float, *, dt: float) -> float:  # type: ignore[override]
+        error = as_f32(error, "PI error")
+        dt = f32(_limit(dt, "PI dt"))
+        kp = as_f32(self.kp, "PI kp")
+        ki = as_f32(self.ki, "PI ki")
+        i_limit = f32(_limit(self.i_limit, "PI i_limit"))
+        if dt > 0.0:
+            increment = f32(f32(error * ki) * dt)
+            self.integral = _symmetric_limit(f32(self.integral + increment), i_limit)
+        return as_f32(f32(kp * error) + self.integral, "PI output")
+
+    def snapshot(self) -> float:
+        return self.integral
+
+    def restore(self, snapshot: float) -> None:
+        self.integral = as_f32(snapshot, "PI integral")
+
+
+class PD(Node):
+    """PD controller with an externally supplied derivative feedback input."""
+
+    type_name = "PD"
+    input_ports = ("error", "derivative")
+    output_ports = ("out",)
+    parameter_names = runtime_parameter_names = ("kp", "kd")
+
+    def __init__(self, id: str, *, kp: float = 1.0, kd: float = 0.0) -> None:
+        super().__init__(id)
+        self.kp = finite_f32(kp, "PD kp")
+        self.kd = finite_f32(kd, "PD kd")
+
+    def step(self, error: float, derivative: float, *, dt: float) -> float:  # type: ignore[override]
+        del dt
+        return as_f32(f32(self.kp * as_f32(error, "PD error")) +
+                      f32(self.kd * as_f32(derivative, "PD derivative")), "PD output")
+
+
+class TruncateI32(Node):
+    """Truncate a finite f32 value toward zero at an integer boundary."""
+
+    type_name = "TruncateI32"
+    input_ports = ("in",)
+    output_ports = ("out",)
+    input_types = {"in": "f32"}
+    output_types = {"out": "i32"}
+
+    def step(self, value: float, *, dt: float) -> int:  # type: ignore[override]
+        del dt
+        value = float(value)
+        if not isfinite(value) or value < -2147483648.0 or value > 2147483647.0:
+            raise ValueError("TruncateI32 input is outside the i32 range")
+        return int(value)
 
 
 class UnitDelay(Node):

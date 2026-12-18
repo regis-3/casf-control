@@ -78,7 +78,7 @@ static size_t read_schema(const char *path, uint8_t *data, size_t capacity) {
 
 static void check_value(CsValue sample, const uint8_t expected_wire[]) {
     assert(sample.type == SAMPLING_TYPE_IN_RAW);
-    assert(memcmp(sample.as.fields, expected_wire, sizeof older) == 0);
+    assert(memcmp(sample.as.structure.bytes, expected_wire, sizeof older) == 0);
 }
 
 static void check_sample(const CsSchemaSession *session, const uint8_t expected_wire[]) {
@@ -107,8 +107,8 @@ static void check_generated(void) {
     assert(sampling_init());
     CsValue sample, field;
     assert(cs_value_decode(SAMPLING_TYPE_IN_RAW, newer, sizeof newer, &sample));
-    assert(cs_value_field(&sample, 0, &field) && field.type == CS_VALUE_F32 && field.as.f32 == 25.5f);
-    assert(cs_value_field(&sample, 1, &field) && field.type == CS_VALUE_BOOL && !field.as.boolean);
+    assert(cs_value_field(&sample, 0, &field) && field.type == CS_VALUE_F32 && field.as.scalar.f32 == 25.5f);
+    assert(cs_value_field(&sample, 1, &field) && field.type == CS_VALUE_BOOL && !field.as.scalar.boolean);
     assert(!cs_value_field(&sample, 2, &field));
     const CsPortValue input = {.slot = SAMPLING_IN_RAW, .value = sample};
     CsPortValue output = {.slot = SAMPLING_OUT_MEASURED};
@@ -130,6 +130,7 @@ int main(int argc, char **argv) {
     static uint8_t full[2048], receiver[2048], buffered[2048];
     static CsNode nodes[2];
     static CsInstruction instructions[2];
+    static uint32_t instruction_inputs[2 * CS_MAX_NODE_INPUTS];
     static uint32_t rows[2], inputs[1], outputs[1];
     static CsDomainDesc domains[2];
     static const char *names[4];
@@ -144,6 +145,8 @@ int main(int argc, char **argv) {
     };
     const CsSchemaStorage storage = {
         .instructions = instructions, .domain_rows = rows, .instruction_capacity = ARRAY_SIZE(rows),
+        .instruction_inputs = instruction_inputs,
+        .instruction_input_capacity = sizeof instruction_inputs / sizeof instruction_inputs[0],
         .domains = domains, .domain_capacity = ARRAY_SIZE(domains),
         .signal_names = names, .slot_types = types, .pool = pool, .pending_pool = pending,
         .slot_capacity = ARRAY_SIZE(pool), .input_slots = inputs, .input_capacity = ARRAY_SIZE(inputs),

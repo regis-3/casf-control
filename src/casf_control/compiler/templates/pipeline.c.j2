@@ -17,11 +17,45 @@ static const {{ type }} {{ name }}[] = {
 .{{ prefix }}_offset = {{ group.offset }}u, .{{ prefix }}_count = {{ group.count }}u
 {%- endmacro %}
 
+{% if layout.scalar_only %}
+static uint32_t scalar_cells[{{ [1, layout.signal_names | length] | max }}];
+static uint32_t pending_scalar_cells[{{ [1, layout.signal_names | length] | max }}];
+static CsScalarStorage scalar_storage = {
+    .cells = scalar_cells,
+    .count = {{ layout.signal_names | length }}u,
+};
+static CsScalarStorage pending_scalar_storage = {
+    .cells = pending_scalar_cells,
+    .count = {{ layout.signal_names | length }}u,
+};
+{% else %}
 static CsValue pool[{{ [1, layout.signal_names | length] | max }}];
 static CsValue pending_pool[{{ [1, layout.signal_names | length] | max }}];
+{% endif %}
+{% for row in layout.rows if row.node.type.expression %}
+static const CsExpressionInstruction {{ row.node.name }}_expression_instructions[] = {
+{% for instruction in row.node.expression_program.to_c_instructions() %}
+    {.opcode = {{ instruction.opcode }}, .argument = {{ instruction.argument }}u,
+     .constant = {{ instruction.constant | c_float }}},
+{% endfor %}
+};
+static const CsExpressionProgram {{ row.node.name }}_expression_program = {
+    .instructions = {{ row.node.name }}_expression_instructions,
+    .instruction_count = {{ row.node.expression_program.to_c_instructions() | length }}u,
+    .max_stack = {{ row.node.expression_program.max_stack }}u,
+};
+static const CsNodeType {{ row.node.name }}_expression_type = {
+    .sample_type = CS_VALUE_F32,
+    .input_count = {{ row.inputs | length }}u,
+    .step = cs_expression_node_step,
+};
+{% endfor %}
 {% for row in layout.rows %}
 static {{ row.node.type.struct }} {{ row.node.name }} = {
-{% if row.node.type.struct == 'CsNode' %}
+{% if row.node.type.expression %}
+    .node = {.type = &{{ row.node.name }}_expression_type},
+    .program = &{{ row.node.name }}_expression_program,
+{% elif row.node.type.struct == 'CsNode' %}
     .type = &{{ row.node.type.descriptor }},
 {% else %}
     .node = {.type = &{{ row.node.type.descriptor }}},
@@ -29,11 +63,23 @@ static {{ row.node.type.struct }} {{ row.node.name }} = {
 }; /* {{ row.path | c_comment }} */
 {% endfor %}
 
+{% call(slot) array('uint32_t', 'instruction_inputs', layout.instruction_inputs) %}{{ slot }}u{% endcall %}
+
+static const CsNodeOid node_oids[] = {
+{% for row in layout.node_oids %}
+    {.path = {{ row.path | c_string }},
+     .components = { {% for component in row.components %}{{ component }}u, {% else %}0u, {% endfor %} },
+     .component_count = {{ row.components | length }}u},
+{% else %}
+    {0},
+{% endfor %}
+};
+
 {% call(row) array('CsInstruction', 'instructions', layout.rows, '{0}') %}
 {
         .path = {{ row.path | c_string }},
         .node = &{{ row.node.name }}{{ '' if row.node.type.struct == 'CsNode' else '.node' }},
-        .inputs = { {% for slot in row.inputs %}{{ slot }}u{{ ', ' if not loop.last }}{% endfor %} },
+        .input_offset = {{ row.input_offset }}u,
         .input_count = {{ row.inputs | length }}u,
         .output = {{ row.output }}u,
     }
@@ -98,6 +144,10 @@ static const char *const signal_names[] = {
 
 static const CsExecutionPlan plan = {
     .rows = instructions,
+    .instruction_inputs = instruction_inputs,
+    .instruction_input_count = {{ layout.instruction_inputs | length }}u,
+    .node_oids = node_oids,
+    .node_oid_count = {{ layout.node_oids | length }}u,
     .signal_names = signal_names,
     .slot_types = slot_types,
     .row_count = {{ layout.rows | length }}u,
@@ -121,8 +171,13 @@ static CsValue fifo[{{ [1, layout.fifo_size] | max }}];
 
 static CsExecutionSession runtime = {
     .plan = &plan,
+{% if layout.scalar_only %}
+    .scalar_pool = &scalar_storage,
+    .pending_scalar_pool = &pending_scalar_storage,
+{% else %}
     .pool = pool,
     .pending_pool = pending_pool,
+{% endif %}
     .pending_channels = pending_channels,
     .cdc = {
         .descs = channels,
@@ -130,9 +185,9 @@ static CsExecutionSession runtime = {
         .channel_count = {{ layout.channels | length }}u,
         .fifo = fifo,
         .fifo_size = {{ layout.fifo_size }}u,
-        .pool = pool,
+        .pool = {% if layout.scalar_only %}NULL{% else %}pool{% endif %},
         .slot_types = slot_types,
-        .pool_size = {{ layout.signal_names | length }}u,
+        .pool_size = {% if layout.scalar_only %}0u{% else %}{{ layout.signal_names | length }}u{% endif %},
         .domain_count = {{ layout.domains | length }}u,
     },
 };
@@ -178,4 +233,9 @@ bool {{ symbol }}_apply_config(const CsConfigUpdate *updates, uint32_t count) {
 
 bool {{ symbol }}_get_config(uint32_t index, float *value) {
     return cs_execution_session_get_config(&runtime, index, value);
+}
+
+const CsNodeOid *{{ symbol }}_node_oids(uint32_t *count) {
+    if (count != NULL) *count = {{ layout.node_oids | length }}u;
+    return node_oids;
 }
