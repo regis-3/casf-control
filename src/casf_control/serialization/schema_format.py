@@ -18,8 +18,8 @@ from ..models.ports import StructType, is_name
 from ..models.schema import CdcSpec, Link, NodeSpec
 
 _NODE_FIELDS = {
-    "id", "type", "types", "domain", "unit", "params", "state_init", "labels",
-    "in", "out", "ports", "nodes", "children", "links", "domains",
+    "id", "oid", "type", "types", "domain", "unit", "params", "state_init", "labels",
+    "in", "out", "ports", "nodes", "children", "links", "domains", "units",
 }
 
 
@@ -103,14 +103,43 @@ def _domains(value: Any, label: str) -> dict[str, Any]:
     for name, domain_cfg in domains.items():
         _name(name, f"{label} domain")
         item_label = f"{label}.{name}"
-        spec = _object(domain_cfg, item_label, {"mode", "dt", "min_dt", "max_dt"})
+        spec = _object(domain_cfg, item_label,
+                       {"mode", "dt", "min_dt", "max_dt", "activation"})
         if "mode" in spec and not isinstance(spec["mode"], str):
             raise ValueError(f"{item_label}.mode must be a string")
         for field in ("dt", "min_dt", "max_dt"):
             if field in spec and (isinstance(spec[field], bool) or
                                   not isinstance(spec[field], (int, float))):
                 raise ValueError(f"{item_label}.{field} must be a number")
+        if "activation" in spec:
+            activation = _object(spec["activation"], f"{item_label}.activation",
+                                 {"kind", "event", "frequency_hz", "period_us"})
+            kind = activation.get("kind")
+            if kind not in {"manual", "clock", "event"}:
+                raise ValueError(f"{item_label}.activation.kind must be manual, clock, or event")
+            if "event" in activation and (not isinstance(activation["event"], str)
+                                            or not activation["event"]):
+                raise ValueError(f"{item_label}.activation.event must be a non-empty string")
+            for field in ("frequency_hz", "period_us"):
+                if field in activation and (isinstance(activation[field], bool)
+                                            or not isinstance(activation[field], (int, float))
+                                            or activation[field] <= 0):
+                    raise ValueError(f"{item_label}.activation.{field} must be positive")
+            if kind == "event" and "event" not in activation:
+                raise ValueError(f"{item_label}.activation.event is required for event activation")
+            if kind == "clock" and not ({"frequency_hz", "period_us"} & activation.keys()):
+                raise ValueError(f"{item_label}.activation requires frequency_hz or period_us")
     return deepcopy(domains)
+
+
+def _units(value: Any, label: str) -> dict[str, str]:
+    units = _object(value, label)
+    for path, unit in units.items():
+        if not isinstance(path, str) or not path:
+            raise ValueError(f"{label} keys must be non-empty signal paths")
+        if not isinstance(unit, str) or not unit.strip():
+            raise ValueError(f"{label}.{path} must be a non-empty unit string")
+    return dict(units)
 
 
 def _expand_link_endpoint(value: object, label: str) -> tuple[str, ...]:
@@ -202,6 +231,9 @@ def _children(item: dict[str, Any], label: str, spec_type: type[NodeSpec]) -> tu
 
 def _node(item: dict[str, Any], label: str, spec_type: type[NodeSpec]) -> NodeSpec:
     node_id = _name(item.get("id"), f"{label}.id")
+    oid = item.get("oid")
+    if oid is not None and (type(oid) is not int or not 0 <= oid <= 0xFFFF):
+        raise ValueError(f"{label}.oid must be an unsigned 16-bit integer")
     for field in ("type", "domain", "unit"):
         if field in item:
             _name(item[field], f"{label}.{field}")
@@ -217,6 +249,7 @@ def _node(item: dict[str, Any], label: str, spec_type: type[NodeSpec]) -> NodeSp
 
     return spec_type(
         id=node_id,
+        oid=oid,
         type=item.get("type"),
         domain=item.get("domain"),
         unit=item.get("unit"),
@@ -226,6 +259,7 @@ def _node(item: dict[str, Any], label: str, spec_type: type[NodeSpec]) -> NodeSp
         params=_fields(item.get("params", {}), f"{label}.params"),
         state_init=_fields(item.get("state_init", {}), f"{label}.state_init"),
         domains=_domains(item.get("domains", {}), f"{label}.domains"),
+        units=_units(item.get("units", {}), f"{label}.units"),
         types={name: StructType(name, fields)
                for name, fields in _object(item.get("types", {}), f"{label}.types").items()},
         nodes=_children(item, label, spec_type),

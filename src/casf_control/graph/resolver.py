@@ -135,6 +135,9 @@ class _PipelineResolver:
             outputs = {port: self._destination(root, root.id, f"out.{port}")
                        for port in root.output_ports}
             routes = self._resolve_routes(producer_domains, consumers)
+            unknown_units = set(root.signal_units) - set(self.signal_types)
+            if unknown_units:
+                raise ValueError(f"Units reference unknown signals: {sorted(unknown_units)}")
         except ValueError as exc:
             resolution_error = str(exc)
 
@@ -145,6 +148,7 @@ class _PipelineResolver:
             struct_types=struct_types,
             boundary_cdc=root.boundary_cdc,
             domain_configs=domain_configs,
+            signal_units=dict(root.signal_units),
             signal_types=self.signal_types,
             calls=calls,
             calls_by_domain={name: tuple(group) for name, group in calls_by_domain.items()},

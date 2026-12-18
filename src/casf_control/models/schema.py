@@ -175,6 +175,7 @@ class NodeSpec:
     """
 
     id: str
+    oid: int | None = None
     type: str | None = None
     domain: str | None = None
     unit: str | None = None
@@ -185,10 +186,13 @@ class NodeSpec:
     nodes: tuple[NodeSpec, ...] | None = None
     links: tuple[Link, ...] = ()
     domains: dict[str, Any] = field(default_factory=dict)
+    units: dict[str, str] = field(default_factory=dict)
     types: dict[str, StructType] = field(default_factory=dict)
     labels: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if self.oid is not None and (type(self.oid) is not int or not 0 <= self.oid <= 0xFFFF):
+            raise ValueError(f"{self.id} oid must be an unsigned 16-bit integer")
         object.__setattr__(self, "labels", _label_values(self.labels, f"{self.id} labels"))
 
     @classmethod

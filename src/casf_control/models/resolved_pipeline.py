@@ -75,6 +75,7 @@ class ResolvedPipeline:
     struct_types: dict[str, StructType]
     boundary_cdc: tuple[BoundaryCdc, ...]
     domain_configs: dict[str | None, dict[str, Any]]
+    signal_units: dict[str, str]
     signal_types: dict[str, PortType]
     calls: tuple[_Call, ...]
     calls_by_domain: dict[str | None, tuple[_Call, ...]]

@@ -28,6 +28,8 @@ _BOUNDARY_FIELDS = {
 
 def _encode(node: Node) -> dict[str, Any]:
     result: dict[str, Any] = {"id": node.id}
+    if node.oid is not None:
+        result["oid"] = node.oid
     if isinstance(node, Pipeline):
         if node.parent is not None:
             result["type"] = node.type_name or "Pipeline"

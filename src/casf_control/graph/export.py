@@ -28,6 +28,8 @@ def expanded_graph(model: Pipeline | ResolvedPipeline) -> dict[str, Any]:
         entry: dict[str, Any] = {
             "path": path, "parent": path.rpartition(".")[0] or None,
             "id": node.id, "type": node.type_name,
+            "oid": node.oid,
+            "oid_path": list(node.oid_path) if node.oid_path is not None else None,
             "kind": "pipeline" if composite else "operator",
             "inputs": node.input_ports, "outputs": node.output_ports,
             "input_types": {port: str(dtype) for port, dtype in node.input_types.items()},
@@ -66,6 +68,8 @@ def expanded_graph(model: Pipeline | ResolvedPipeline) -> dict[str, Any]:
 
     result: dict[str, Any] = {"nodes": nodes, "links": links, "channels": channels,
                               "domains": list(domains.values())}
+    if resolved.signal_units:
+        result["units"] = dict(resolved.signal_units)
     if resolved.struct_types:
         result["types"] = {name: dict(dtype.fields) for name, dtype in resolved.struct_types.items()}
     if resolved.boundary_cdc:

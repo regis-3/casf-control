@@ -1,9 +1,10 @@
 import unittest
 
 from casf_control import (
-    Adder, ExecutionSession, Gain, Integrator, Multiplexer, Node, Pipeline,
+    Adder, Constant, ExecutionSession, Gain, Integrator, Multiplexer, Node, Pipeline,
     UnitDelay, build_tick_dag, compile_pipeline, expanded_graph,
     deserialize_model, resolve_pipeline, serialize_model, slice_domain, slice_unit,
+    build_execution_storage_schema, build_lifetime_storage_schema,
 )
 
 
@@ -17,6 +18,32 @@ def controller() -> Pipeline:
 
 
 class OopExecutionTests(unittest.TestCase):
+    def test_storage_schema_reports_lifetime_without_changing_slots(self):
+        table = controller().start().table
+        storage = build_execution_storage_schema(table)
+
+        self.assertEqual(storage.policy, "stable_slots")
+        self.assertEqual(storage.signals["controller.p.out"].physical_slot,
+                         table.signal_slots["controller.p.out"])
+        self.assertEqual(storage.signals["controller.p.out"].role, "temporary")
+        self.assertGreaterEqual(storage.signals["controller.p.out"].last_use,
+                                storage.signals["controller.p.out"].first_use)
+
+    def test_lifetime_storage_schema_is_an_offline_alternative(self):
+        model = Pipeline("reuse", inputs=(), outputs=("out",))
+        model.add(Constant("first", value=1.0))
+        model.add(Constant("second", value=2.0))
+        model.expose("out", "second.out")
+        table = model.start().table
+
+        stable = build_execution_storage_schema(table)
+        reused = build_lifetime_storage_schema(table)
+
+        self.assertEqual(stable.signals["reuse.first.out"].physical_slot,
+                         table.signal_slots["reuse.first.out"])
+        self.assertEqual(reused.policy, "lifetime_reuse")
+        self.assertLess(sum(reused.pool_counts.values()), sum(stable.pool_counts.values()))
+
     def test_resolver_rejects_an_unknown_domain_before_start(self):
         model = controller()
         model.domains = {"fast": {}}

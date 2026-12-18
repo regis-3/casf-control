@@ -11,6 +11,7 @@ from casf_control import (Adder, Clamp, ExecutionSession, Gain, Integrator,
                            PID, Pipeline, Relay, StructType, Subtractor, UnitDelay,
                            deserialize_model, encode_sample, expanded_graph, export_node_schema, load_pipeline, serialize_model,
                            slice_unit)
+from casf_control.models.schema import NodeSpec
 from casf_control.runtime.cdc import create_channel
 
 
@@ -44,6 +45,35 @@ class ConfigUpdate(ctypes.Structure):
 
 
 class ConfigLoadingTests(unittest.TestCase):
+    def test_domain_activation_contract_is_validated(self):
+        spec = NodeSpec.from_dict({
+            "id": "activation_model",
+            "domains": {
+                "manual": {"activation": {"kind": "manual"}},
+                "clock": {"activation": {"kind": "clock", "frequency_hz": 100}},
+                "event": {"activation": {"kind": "event", "event": "imu.sample_ready"}},
+            },
+        })
+        self.assertEqual(spec.domains["clock"]["activation"]["frequency_hz"], 100)
+        with self.assertRaisesRegex(ValueError, "activation.event is required"):
+            NodeSpec.from_dict({"id": "bad", "domains": {"event": {"activation": {"kind": "event"}}}})
+
+    def test_signal_units_are_validated_and_exported(self):
+        model = Pipeline("units", inputs=("error",), outputs=("command",))
+        model.add(Gain("gain", k=2.0), inputs={"in": "in.error"})
+        model.expose("command", "gain.out")
+        model.signal_units = {
+            "in.error": "rad",
+            "units.gain.out": "mA",
+        }
+        graph = expanded_graph(model)
+        self.assertEqual(graph["units"]["in.error"], "rad")
+        broken = Pipeline("broken", inputs=("x",), outputs=("y",))
+        broken.add(Gain("gain"), inputs={"in": "in.x"})
+        broken.expose("y", "gain.out")
+        broken.signal_units = {"missing": "rad"}
+        self.assertIn("unknown signals", expanded_graph(broken)["resolution_error"])
+
     def _compile_c(self, session, harness=None):
         build = tempfile.TemporaryDirectory()
         self.addCleanup(build.cleanup)
@@ -96,6 +126,7 @@ enum { PORTS = 5, ROWS = 10, SLOTS = 20, CHANNELS = 5 };
 static CsSchemaSession schema;
 static CsNode nodes[ROWS];
 static CsInstruction instructions[ROWS];
+static uint32_t instruction_inputs[ROWS * CS_MAX_NODE_INPUTS];
 static uint32_t rows[ROWS], inputs[PORTS], outputs[PORTS];
 static CsDomainDesc domains[1];
 static const char *names[SLOTS];
@@ -110,6 +141,8 @@ bool load_typed_schema(const uint8_t *data, size_t length) {
         targets[i] = (CsNodeTarget){.node = &nodes[i], .schema = &CsRelaySchema, .size = sizeof(CsNode)};
     const CsSchemaStorage storage = {
         .instructions = instructions, .domain_rows = rows, .instruction_capacity = ROWS,
+        .instruction_inputs = instruction_inputs,
+        .instruction_input_capacity = sizeof instruction_inputs / sizeof instruction_inputs[0],
         .domains = domains, .domain_capacity = 1,
         .signal_names = names, .slot_types = types, .pool = pool, .pending_pool = pending,
         .slot_capacity = SLOTS, .input_slots = inputs, .input_capacity = PORTS,
@@ -290,6 +323,7 @@ static CsUnitDelay sample, held_temperature;
 static CsIntegrator temperature_state;
 static CsSchemaSession session;
 static CsInstruction instructions[11];
+static uint32_t instruction_inputs[11 * CS_MAX_NODE_INPUTS];
 static uint32_t domain_rows[11], inputs[2], outputs[4];
 static CsDomainDesc domains[4];
 static const char *names[17];
@@ -311,6 +345,8 @@ bool load_spi_schema(const uint8_t *data, size_t bytes) {
     };
     const CsSchemaStorage storage = {
         .instructions = instructions, .domain_rows = domain_rows, .instruction_capacity = 11,
+        .instruction_inputs = instruction_inputs,
+        .instruction_input_capacity = sizeof instruction_inputs / sizeof instruction_inputs[0],
         .domains = domains, .domain_capacity = 4,
         .signal_names = names, .slot_types = slot_types, .pool = pool, .pending_pool = pending_pool, .slot_capacity = 17,
         .input_slots = inputs, .input_capacity = 2, .output_slots = outputs, .output_capacity = 4,
@@ -334,7 +370,7 @@ bool run_spi_model(uint32_t domain, float dt, bool has_dt,
         self.assertEqual(constants["CDC_COUNT"], 4)
         with tempfile.TemporaryDirectory() as directory:
             payload = export_node_schema(model, Path(directory, "thermal.csn")).read_bytes()
-        self.assertEqual(payload[:4], b"CSN\x07")
+            self.assertEqual(payload[:4], b"CSN\x09")
         data = ctypes.create_string_buffer(payload)
         c_model.load_spi_schema.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
         c_model.load_spi_schema.restype = ctypes.c_bool

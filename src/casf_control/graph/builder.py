@@ -10,7 +10,7 @@ from typing import Any
 from ..models.build import TypeLookup
 from ..models.ports import StructType
 from ..models.schema import NodeSpec
-from ..runtime.nodes import Node, Pipeline
+from ..runtime.nodes import CsNode, Node, Pipeline
 
 
 @dataclass(frozen=True)
@@ -73,12 +73,32 @@ def _check_connections(node: Pipeline) -> None:
             raise ValueError(f"Unconnected output {node.id}.{port}")
 
 
+def _build_cs_node(spec: NodeSpec, definition: NodeSpec) -> CsNode:
+    params = {**definition.params, **spec.params}
+    state_init = {**definition.state_init, **spec.state_init}
+    unknown_params = set(params) - set(definition.params)
+    unknown_state = set(state_init) - set(definition.state_init)
+    if unknown_params:
+        raise ValueError(f"Unknown parameters for {definition.id}: {sorted(unknown_params)}")
+    if unknown_state:
+        raise ValueError(f"Unknown state for {definition.id}: {sorted(unknown_state)}")
+    return CsNode(spec.id, definition.id, definition.inputs, definition.outputs,
+                  params, state_init)
+
+
 def _build(spec: NodeSpec, context: _BuildContext) -> Node:
     """Build a leaf through ``TypeLookup`` or recursively expand a composite."""
     type_name = spec.type
     base = context.library.get(type_name) if type_name is not None else None
+    if type_name is not None and base is not None and base.nodes is None:
+        node = _build_cs_node(spec, base)
+        node.oid = spec.oid
+        node.domain, node.unit = spec.domain or context.domain, spec.unit or context.unit
+        node.labels = spec.labels
+        return node
     if type_name is not None and spec.nodes is None and base is None:
         node = _build_operator(spec, type_name, context.resolve_type)
+        node.oid = spec.oid
         node.domain, node.unit = spec.domain or context.domain, spec.unit or context.unit
         node.labels = spec.labels
         return node
@@ -106,6 +126,7 @@ def _build(spec: NodeSpec, context: _BuildContext) -> Node:
     inputs = {port: available_types.get(name, name) for port, name in {**base.inputs, **spec.inputs}.items()}
     outputs = {port: available_types.get(name, name) for port, name in {**base.outputs, **spec.outputs}.items()}
     node = Pipeline(spec.id, inputs, outputs)
+    node.oid = spec.oid
     node.type_name = type_name or spec.id
     node.domain = spec.domain or base.domain or context.domain
     node.unit = spec.unit or base.unit or context.unit
@@ -135,4 +156,8 @@ def build_pipeline(spec: NodeSpec, *, resolve_type: TypeLookup,
     model = _build(spec, _BuildContext(resolve_type, schemas))
     if not isinstance(model, Pipeline):
         raise ValueError("Root schema must be a pipeline")
+    model.signal_units = deepcopy(spec.units)
+    oid_assigned = [node.oid is not None for node in model.walk()]
+    if any(oid_assigned) and not all(oid_assigned):
+        raise ValueError("OID must be assigned to every node when used in a model")
     return model
