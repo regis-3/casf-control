@@ -1,0 +1,93 @@
+# `casf_control` — Domain, Project Overview, Requirements, Risks & Execution Trade-offs
+
+The current execution rules, CDC timing examples, and snapshot format are documented in the [Ukrainian manual](developer-guide.ua.md).
+
+## 1. Domain & Problem Space
+
+`casf_control` operates in the domain of **deterministic real-time control systems, signal processing pipelines, and embedded firmware execution** (multi-rate control loops, sensor/inertial pipelines, actuation blocks, and simulation/testing environments).
+
+Unlike general-purpose task DAGs or visual "Blueprint" scripting graphs, control systems are characterized by:
+
+* **Closed loops & feedback paths** (where state and time delays—not acyclicity—break algebraic loops);
+
+* **Multi-rate / mixed domains** (periodic fast/slow loops and event-driven transitions);
+
+* **Explicit time semantics** (`dt`, clamping, state initialization, reset, snapshot/restore);
+
+* **Hardware deployment constraints** (predictable memory layout, static/flat arrays, minimal runtime overhead on microcontrollers such as STM32).
+
+## 2. Project Overview
+
+`casf_control` is a lightweight, environment-agnostic functional control-system core library. It separates **what the system computes** (hierarchical nodes, inherited/overridden parameters, states, domains, clock-domain crossing (CDC) channels, and explicit system boundaries) from **how and where it runs** (tabular execution in Python or C, with scheduling and supervision supplied by the application).
+
+The component provides tools for creating, validating, simulating, and exporting models. STM32 is one possible target environment.
+
+`CASF` names the broader project. This component and its API are named `casf_control`; the [manual](developer-guide.ua.md) maps its model, planner, executor, and C export.
+
+## 3. Requirements
+
+### One-domain-tick semantics
+
+Within a domain step, links without CDC are combinational: nodes run in dependency order, so a producer's output reaches its consumer in the **same tick**. Schema declaration order must not introduce a delay. A closed combinational loop is a model error.
+
+A `UnitDelay` node exposes the previous sample before evaluating its domain and stores the current input for the next tick. A CDC `unit_delay` publishes its next sample at the start of the producer's following tick. Cross-domain links also define when consumers read and how channels handle overflow.
+
+Other stateful operators compute outputs and next state from current inputs and old state; all next-state writes are committed at the end of the domain tick.
+
+### Functional Requirements
+
+1. **Hierarchical Modeling & Parameter Propagation:** Support nested nodes, parameter inheritance down the hierarchy, and local parameter overrides without mutating parent definitions unexpectedly.
+
+2. **Explicit Domains:** Support periodic and event domains with configurable `dt` and clamping (`min_dt`, `max_dt`).
+
+3. **Explicit CDC Channels:** Provide `ZOH`, `UnitDelay`, `FIFO`, and `Pulse` channels for cross-domain data transfer and delay semantics.
+
+4. **System boundary slicing with `slice_unit(model, unit)`.** Extract a hierarchical subgraph by `unit` and expose its external inputs and outputs.
+
+5. **Deterministic Execution & State Control:** Support `reset()`, deterministic step execution per domain, and state `snapshot()` / `restore()` where supported by the runner.
+
+6. **Extensible Operators:** The application supplies a type lookup for JSON and YAML models. A node type defines ports, parameters, and initial state.
+
+### Non-Functional Requirements
+
+1. **Core / Runtime Decoupling:** Keep core math, CDC, slicing, and runners free of simulator loops, event buses, `ARM`/`DISARM`/`FAILSAFE` supervisors, telemetry, or OS calls.
+
+2. **Determinism & Bounded Resources:** Avoid unbounded dynamic growth during steady-state stepping; keep memory layout and execution order predictable.
+
+3. **Embedded Portability (STM32 / C):** Structure flat pool slots, indices, and operator steps so they can map cleanly to static C arrays and `float` types without dynamic heap allocation in control loops.
+
+4. **Testability:** Every CDC mode, delay rule, boundary slice, and runner must be unit-testable in isolation.
+
+## 4. Critical Hotspots
+
+* **CDC Read / Write / Commit Ordering:** In mixed-rate or multi-domain steps, the exact order of `write()`, `read()`, and `commit()` determines whether a consumer sees current, latched (`ZOH`), 1-tick delayed (`UnitDelay`), queued (`FIFO`), or one-shot (`Pulse`) data.
+
+* **Feedback Loops & Execution Order:** Control loops naturally contain cycles through states or delays. Mistaking a valid state-delayed loop for an invalid cycle—or running nodes in an inconsistent order within a domain—changes dynamic phase and stability.
+
+* **Boundary cut semantics.** When slicing by `unit`, links crossing the cut become external boundary signals. Missing or misclassifying a cut wire breaks closed-loop or open-loop test harnesses.
+
+* **Slot & Index Alignment (`ExecutionTable`):** In flat-pool execution, any mismatch between port/param/state slot indices and operator implementations causes silent wrong-signal reads or corrupted state snapshots.
+
+* **Core vs. Runtime Leakage:** Placing safety supervisors, timers, I/O drivers, or simulation schedulers inside core nodes couples the math model to a single environment and makes STM32 reuse harder.
+
+## 5. Risks & Limitations
+
+### Risks
+
+1. **Over-engineering / Abstraction Creep:** Adding extra layers, factories, or meta-frameworks before locking down tests and core invariants can slow down development and obscure data flow.
+
+2. **Stale or Race-Prone Cross-Domain Data:** Incorrect CDC choice or calling `commit()` at the wrong point in a multi-domain tick can introduce hidden 1-sample lag or stale reads.
+
+3. **Drift Between Python Model and C Target:** If operator math, `dt` clamping, saturation/clamping, or CDC semantics differ between Python runners and generated C code, HIL/firmware behavior will diverge from simulation.
+
+4. **FIFO Overflow or Dropped Pulses:** Unbounded or mismatched rates on `FIFO` / `Pulse` channels can drop events or hold stale values if consumer/producer cadence is not designed carefully.
+
+### Limitations
+
+1. **Not a General-Purpose Workflow / Task DAG Engine:** Heavy async task orchestration, dynamic dependency graphs, or arbitrary data-science pipelines fit standard DAG tools better than a deterministic control core.
+
+2. **Not a Visual Low-Code / Blueprint Editor:** There is no visual canvas editor; models are defined structurally in code/data, which favors engineering clarity and version control over drag-and-drop authoring.
+
+3. **Not a Full RTOS or Hardware HAL:** `casf_control` does not replace FreeRTOS/Zephyr/bare-metal schedulers, interrupts, or STM32 HAL/LL peripheral drivers.
+
+4. **Requires Explicit Discipline on Loops & Domains:** Users must explicitly model delays/states and domain boundaries rather than relying on automatic flow guessing.

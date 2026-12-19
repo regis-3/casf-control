@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "TemperatureSampling",
+  "types": {
+    "TemperatureSample": {"temperature": "f32", "valid": "bool"}
+  },
+  "domains": {
+    "plant_50hz": {"mode": "periodic", "dt": 0.02},
+    "sensor_25hz": {"mode": "periodic", "dt": 0.04}
+  },
+  "in": {"raw": "TemperatureSample"},
+  "out": {"measured": "TemperatureSample"},
+  "nodes": [
+    {"id": "plant", "type": "Relay", "domain": "plant_50hz", "unit": "environment"},
+    {"id": "sensor", "type": "Relay", "domain": "sensor_25hz", "unit": "receiver"}
+  ],
+  "links": [
+    {"from": "in.raw", "to": "plant.sample"},
+    {"from": "plant.sample", "to": "sensor.sample",
+     "cdc": {"type": "zoh", "init": {"temperature": 22.0, "valid": false}}},
+    {"from": "sensor.sample", "to": "out.measured"}
+  ]
+}

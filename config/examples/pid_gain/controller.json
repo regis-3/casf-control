@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "id": "PidGainController",
+  "in": {"error": "f32"},
+  "out": {"command": "f32"},
+  "nodes": [
+    {"id": "gain", "type": "Gain", "params": {"k": 2.0}},
+    {"id": "pid", "type": "PID", "params": {"kp": 1.0, "ki": 0.5, "kd": 0.25,
+        "i_limit": 0.25, "d_tau": 0.5}, "state_init": {"integral": 0.125, "previous_error": 1.0}}
+  ],
+  "links": [
+    {"from": "in.error", "to": "pid.in"},
+    {"from": "pid.out", "to": "gain.in"},
+    {"from": "gain.out", "to": "out.command"}
+  ]
+}
