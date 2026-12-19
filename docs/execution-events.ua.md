@@ -19,12 +19,13 @@ schema_version — версія функціональної схеми
 source_oid     — OID пристрою/сервісу
 node_oid       — OID виконаного вузла
 event_kind     — node_step, cdc_read, cdc_write, command, fault, ...
+event_name     — optional declared functional event name used by observation triggers
 status         — success/fault/skipped
 ```
 
 Значення події є typed payload, а не довільний текстовий log.
 
-Після reducer-ів observation records проходять через bounded buffer. Його
+Після selection/decimation observation records проходять через bounded buffer. Його
 ліміти задаються `max_events` та `max_buffer_bytes`; це обмеження observation
 потоку, а не execution storage і не кількість логічних signal slot-ів.
 Overflow policy визначає, що робити при переповненні: відкинути низький
@@ -93,31 +94,64 @@ configuration revisions і faults, а внутрішній pipeline відтво
 Повний внутрішній node trace потрібен лише для перевірки розбіжності або
 короткого debug burst.
 
-## Конфігурація event profile
+Pipeline може опублікувати лише event із власного event catalog через
+`ExecutionSession.publish_event(event_name, payload)`. Публікація додає
+`functional_event` у session stream, але не змінює state, signal slots або
+порядок виконання control tick.
+
+Hardware/runtime events (SPI, IMU, DMA, transport faults) не належать до цього
+catalog і визначаються на device/runtime boundary.
+
+## Observation configuration
 
 Event collection повністю задається `ObservationConfig`, а не умовами,
 зашитими в operator code. Config може містити subscriptions/rules і
-змінюватися окремою командою observation/control. Названі debug profiles є
+змінюватися окремою командою observation/control. Названі debug policies є
 лише готовими presets, які розгортаються у цю config.
+
+Event trigger не оголошує нову подію. Його `name` має посилатися на event,
+заздалегідь оголошений у Pipeline event catalog. Runtime binding
+відхиляє observation configuration, якщо така подія відсутня в catalog.
+Якщо config містить `artifact`, його ідентифікатор також має збігатися з
+ідентифікатором artifact під час binding.
 
 ```text
 mode: summary | metrics | trace | replay
 subscriptions: [signal/node OID або bounded glob]
-sample_period / decimation
+decimation та optional `rate_hz` за timestamp execution event
 trigger: condition, start, stop
-burst: duration або event capacity
+`max_records_per_rule`: bounded record capacity для одного rule
 priority: fault > command > metrics
 overflow: drop_low_priority | stop_trace | fault
 destination: stream | ring_buffer
 ```
 
+Для окремого functional event selector використовує namespace `event:`,
+наприклад `event:sample.*`. Такий selector materialize-ить сам event payload;
+він не запускає наступний control tick.
+
 На пристрій glob приходить уже розгорнутим у bounded explicit list. Config
 не змінює functional schema, execution order чи control parameters — він лише
 визначає, які execution events materialize-яться та передаються назовні.
 
+`decimation` рахує node-step events. `rate_hz` є per-rule upper bound, а
+`max_event_rate` — global upper bound для emitted
+observations за monotonic event timestamp; він не створює timer і не запускає
+окремий потік. Якщо timestamp відсутній або рухається назад, collector
+відхиляє event.
+
+`max_records_per_rule` обмежує кількість прийнятих sink-ом records для конкретного
+rule. Після досягнення ліміту rule мовчки перестає materialize-ити нові
+observations; новий збір потребує нової configuration/collector instance.
+
+Execution callback лише додає records у bounded buffer. Зовнішній transport або
+recorder забирає їх окремим polling-кроком через `drain(max_records=N)`.
+Collector не викликає transport, файл або socket усередині control tick.
+
 ## Memory budget
 
-Event profile не має права неявно резервувати необмежену RAM. У profile або
+Observation configuration не має права неявно резервувати необмежену RAM. У
+configuration або
 artifact capabilities задається бюджет:
 
 ```text
@@ -126,7 +160,7 @@ max_events
 max_event_rate
 ```
 
-Runtime перевіряє бюджет під час активації profile. Якщо profile не влазить,
+Runtime перевіряє бюджет під час активації configuration. Якщо configuration не влазить,
 команда відхиляється до початку збору даних.
 
 Штатні правила storage:

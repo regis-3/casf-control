@@ -159,6 +159,13 @@ links:
         self.assertEqual(restored.children["gyro_control"].oid, 7)
         self.assertEqual(restored.children["gyro_control"].oid_path, (3, 7))
 
+    def test_functional_artifact_event_catalog_round_trips(self):
+        model = Pipeline("gyro", inputs=("x",), outputs=("y",))
+        model.events = ("sample.ready", "control.fault")
+        model.expose("y", "in.x")
+        restored = deserialize_model(serialize_model(model), resolve_type=TYPES.get)
+        self.assertEqual(restored.events, model.events)
+
     def test_schema_rejects_invalid_node_oid(self):
         with self.assertRaisesRegex(ValueError, "oid"):
             NodeSpec.from_dict({"id": "root", "oid": 65536})

@@ -22,6 +22,7 @@ class ObservationEvent:
     timestamp: float = 0.0
     sequence: int = 0
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    event_name: str | None = None
     version: int = OBSERVATION_PROTOCOL_VERSION
 
     def __post_init__(self) -> None:
@@ -35,11 +36,13 @@ class ObservationEvent:
             raise ValueError("sequence must be a non-negative integer")
         if not isinstance(self.metadata, Mapping):
             raise ValueError("metadata must be an object")
+        if self.event_name is not None and (not isinstance(self.event_name, str) or not self.event_name):
+            raise ValueError("event_name must be a non-empty string when provided")
         if self.version != OBSERVATION_PROTOCOL_VERSION:
             raise ValueError(f"unsupported observation protocol version: {self.version}")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "version": self.version,
             "plane": "observation",
             "event_id": self.event_id,
@@ -50,3 +53,6 @@ class ObservationEvent:
             "sequence": self.sequence,
             "metadata": dict(self.metadata),
         }
+        if self.event_name is not None:
+            result["event_name"] = self.event_name
+        return result

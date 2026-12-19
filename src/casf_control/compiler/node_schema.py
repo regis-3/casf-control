@@ -304,7 +304,7 @@ def export_manifest(model: Pipeline, path: str | Path) -> Path:
                     (program.max_stack for program in expression_programs), default=0),
             },
         },
-        "domains": list(plan.domains or (None,)),
+        "domains": list(plan.domains or (None,)), "events": list(model.events),
         "inputs": [{"name": name, "slot": plan.signal_slots[f"in.{name}"],
                     "type": _manifest_type(plan.signal_types[f"in.{name}"])}
                    for name in model.input_ports],

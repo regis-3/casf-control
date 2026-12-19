@@ -131,6 +131,7 @@ def _build(spec: NodeSpec, context: _BuildContext) -> Node:
     node.domain = spec.domain or base.domain or context.domain
     node.unit = spec.unit or base.unit or context.unit
     node.labels = spec.labels
+    node.events = spec.events
     node.domains.update(deepcopy(base.domains))
     # Pass inherited values by making a child context. Shared templates and
     # sibling branches remain unchanged when one branch overrides a value.

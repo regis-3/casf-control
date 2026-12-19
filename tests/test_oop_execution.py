@@ -304,6 +304,19 @@ class OopExecutionTests(unittest.TestCase):
         self.assertEqual(session.tick, 1)
         self.assertAlmostEqual(pipeline.children["i"].value, 0.1)
 
+    def test_publish_event_requires_artifact_catalog_and_notifies_subscribers(self):
+        model = Pipeline("events", inputs=(), outputs=())
+        model.events = ("sample.ready",)
+        session = model.start()
+        received = []
+        session.subscribe(received.append)
+        session.publish_event("sample.ready", {"source": "source1"})
+        self.assertEqual(received[0]["kind"], "functional_event")
+        self.assertEqual(received[0]["event_name"], "sample.ready")
+        self.assertEqual(received[0]["payload"], {"source": "source1"})
+        with self.assertRaisesRegex(ValueError, "not declared"):
+            session.publish_event("unknown.event")
+
     def test_failure_rolls_back_all_nodes_and_reports_attempt(self):
         pipeline = controller()
         session = ExecutionSession(pipeline)

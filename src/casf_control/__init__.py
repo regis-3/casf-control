@@ -35,11 +35,10 @@ from .graph.partition import slice_domain, slice_unit
 from .graph.planning import build_tick_dag, compile_pipeline
 from .graph.resolver import resolve_pipeline
 from .serialization.serialization import deserialize_model, save_model, serialize_model
-from .observation import (ObservationBuffer, ObservationCollector, ObservationConfig, ObservationOverflowError,
-                          ObservationProfile, ObservationRule,
-                          ObservationReducer, ObservationSubscription,
-                          create_observation_reducer, load_observation_config,
-                          load_observation_profile)
+from .observation import (ObservationBuffer, ObservationCollector, ObservationConfig, ObservationConfiguration,
+                          ObservationOverflowError, ObservationProfile, ObservationRule,
+                          ObservationSubscription, load_observation_config,
+                          load_observation_configuration, load_observation_profile)
 
 __all__ = [
     "PID",
@@ -138,12 +137,12 @@ __all__ = [
     "ObservationProfile",
     "ObservationRule",
     "ObservationConfig",
+    "ObservationConfiguration",
     "ObservationCollector",
     "ObservationBuffer",
     "ObservationOverflowError",
     "ObservationSubscription",
-    "ObservationReducer",
-    "create_observation_reducer",
     "load_observation_config",
+    "load_observation_configuration",
     "load_observation_profile",
 ]

@@ -12,12 +12,18 @@ class ObservationProtocolTests(unittest.TestCase):
             value=1.25,
             timestamp=12.5,
             sequence=4,
-            metadata={"unit": "deg", "reducer": "last"},
+            metadata={"unit": "deg", "source": "test"},
+            event_name="sample.ready",
         )
         encoded = event.to_dict()
         self.assertEqual(encoded["plane"], "observation")
         self.assertEqual(encoded["source"], "application.pipeline.pid.output")
         self.assertEqual(encoded["metadata"]["unit"], "deg")
+        self.assertEqual(encoded["event_name"], "sample.ready")
+
+    def test_event_name_is_optional_but_must_be_non_empty(self):
+        with self.assertRaises(ValueError):
+            ObservationEvent("event-1", ObjectReference("node"), "event", event_name="")
 
     def test_observation_kinds_are_extensible_strings(self):
         event = ObservationEvent("event-1", ObjectReference("node"), "custom", value={"x": 1})

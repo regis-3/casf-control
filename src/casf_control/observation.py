@@ -1,8 +1,8 @@
-"""Configurable observation, metrics, diagnostics, and trace profiles.
+"""Configurable observation, metrics, diagnostics, and trace policies.
 
-The profile describes what may be observed; it does not alter a control graph
+The configuration describes what may be observed; it does not alter a control graph
 or execute transport. Runtime backends can use the validated contract to bind
-signal/node selectors to event taps and bounded reducers.
+signal/node selectors to event taps and bounded sinks.
 """
 
 from __future__ import annotations
@@ -14,16 +14,21 @@ from collections import deque
 from fnmatch import fnmatchcase
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
+
+from .observation_protocol import ObservationEvent
+from .object_tree import ObjectReference
 
 
 _ID = re.compile(r"^[A-Za-z0-9_.-]+$")
 _MODES = {"summary", "metrics", "trace", "replay"}
 _KINDS = {"metric", "diagnostic", "event", "trace"}
-_AGGREGATIONS = {"none", "last", "counter", "rate", "min", "max", "mean", "rms", "on_change"}
 _DESTINATIONS = {"stream", "ring_buffer"}
 _PRIORITIES = {"fault", "command", "normal", "metrics"}
 _OVERFLOW = {"drop_low_priority", "stop_trace", "fault"}
+_OID_SELECTOR = re.compile(r"^oid:(?:[0-9]+|[*?])(?:\.(?:[0-9]+|[*?]))*$")
+_TRIGGER_KINDS = {"event", "threshold"}
+_TRIGGER_DIRECTIONS = {"above", "below"}
 
 
 def _text(value: object, label: str) -> str:
@@ -57,18 +62,42 @@ def _positive_float(value: object, label: str) -> float:
     return float(value)
 
 
+def _validate_selector(value: object, label: str) -> str:
+    selector = _text(value, label)
+    if selector.startswith("oid:") and not _OID_SELECTOR.fullmatch(selector):
+        raise ValueError(f"{label} has an invalid logical OID selector")
+    if selector.startswith("event:") and not selector[6:]:
+        raise ValueError(f"{label} has an empty functional event selector")
+    return selector
+
+
+def _validate_trigger(value: object, label: str) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{label} must be an object")
+    kind = _text(value.get("kind"), f"{label}.kind")
+    if kind not in _TRIGGER_KINDS:
+        raise ValueError(f"{label}.kind is unsupported")
+    if kind == "event":
+        _identifier(value.get("name"), f"{label}.name")
+    else:
+        raw_threshold = value.get("value")
+        if type(raw_threshold) not in (int, float) or not math.isfinite(float(raw_threshold)):
+            raise ValueError(f"{label}.value must be a finite number")
+        direction = value.get("direction", "above")
+        if direction not in _TRIGGER_DIRECTIONS:
+            raise ValueError(f"{label}.direction is unsupported")
+    return dict(value)
+
+
 @dataclass(frozen=True)
 class ObservationSubscription:
     id: str
     selectors: tuple[str, ...]
     kind: str
-    aggregation: str
     rate_hz: float | None
     decimation: int
-    window: int
-    threshold: float | None
     trigger: Mapping[str, Any] | None
-    burst_events: int | None
+    max_records_per_rule: int | None
     destination: str
     priority: str
     overflow: str
@@ -78,29 +107,28 @@ class ObservationSubscription:
         if not isinstance(raw, Mapping):
             raise ValueError(f"rules[{index}] must be an object")
         rule_id = _identifier(raw.get("id"), f"rules[{index}].id")
+        for field in ("aggregation", "window", "threshold", "burst_events"):
+            if field in raw:
+                raise ValueError(f"rules[{index}].{field} is not supported; observations remain raw")
         selectors_raw = raw.get("selectors", raw.get("select"))
         if isinstance(selectors_raw, str):
             selectors = (selectors_raw,)
-        elif isinstance(selectors_raw, list) and selectors_raw and all(isinstance(item, str) and item for item in selectors_raw):
-            selectors = tuple(selectors_raw)
+        elif isinstance(selectors_raw, list) and selectors_raw:
+            selectors = tuple(_validate_selector(item, f"rules[{index}].selectors") for item in selectors_raw)
         else:
             raise ValueError(f"rules[{index}].selectors must be a non-empty string list")
+        selectors = tuple(_validate_selector(item, f"rules[{index}].selectors") for item in selectors)
         kind = _text(raw.get("kind", "metric"), f"rules[{index}].kind")
         if kind not in _KINDS:
             raise ValueError(f"rules[{index}].kind is unsupported")
-        aggregation = _text(raw.get("aggregation", "last"), f"rules[{index}].aggregation")
-        if aggregation not in _AGGREGATIONS:
-            raise ValueError(f"rules[{index}].aggregation is unsupported")
         rate_hz = None if raw.get("rate_hz") is None else _positive_float(raw["rate_hz"], f"rules[{index}].rate_hz")
         decimation = _positive_int(raw.get("decimation", 1), f"rules[{index}].decimation")
-        window = _positive_int(raw.get("window", 1), f"rules[{index}].window")
-        threshold_raw = raw.get("threshold")
-        threshold = None if threshold_raw is None else _positive_float(threshold_raw, f"rules[{index}].threshold")
         trigger = raw.get("trigger")
-        if trigger is not None and not isinstance(trigger, Mapping):
-            raise ValueError(f"rules[{index}].trigger must be an object")
-        burst = raw.get("burst_events")
-        burst_events = None if burst is None else _positive_int(burst, f"rules[{index}].burst_events")
+        if trigger is not None:
+            trigger = _validate_trigger(trigger, f"rules[{index}].trigger")
+        max_records = raw.get("max_records_per_rule")
+        max_records_per_rule = (None if max_records is None else
+                                _positive_int(max_records, f"rules[{index}].max_records_per_rule"))
         destination = _text(raw.get("destination", "stream"), f"rules[{index}].destination")
         if destination not in _DESTINATIONS:
             raise ValueError(f"rules[{index}].destination is unsupported")
@@ -110,10 +138,8 @@ class ObservationSubscription:
         overflow = _text(raw.get("overflow", "drop_low_priority"), f"rules[{index}].overflow")
         if overflow not in _OVERFLOW:
             raise ValueError(f"rules[{index}].overflow is unsupported")
-        if aggregation == "on_change" and threshold is None:
-            raise ValueError(f"rules[{index}].threshold is required for on_change")
-        return cls(rule_id, selectors, kind, aggregation, rate_hz, decimation, window, threshold,
-                   dict(trigger) if trigger is not None else None, burst_events,
+        return cls(rule_id, selectors, kind, rate_hz, decimation,
+                   dict(trigger) if trigger is not None else None, max_records_per_rule,
                    destination, priority, overflow)
 
 
@@ -129,12 +155,12 @@ class ObservationConfig:
     rules: tuple[ObservationSubscription, ...]
 
     @classmethod
-    def from_mapping(cls, raw: Mapping[str, Any]) -> "ObservationProfile":
+    def from_mapping(cls, raw: Mapping[str, Any]) -> "ObservationConfig":
         if not isinstance(raw, Mapping):
-            raise ValueError("observation profile must be an object")
+            raise ValueError("observation configuration must be an object")
         version = raw.get("version", 1)
         if type(version) is not int or version != 1:
-            raise ValueError("unsupported observation profile version")
+            raise ValueError("unsupported observation configuration version")
         profile_id = _identifier(raw.get("id"), "id")
         artifact_raw = raw.get("artifact")
         artifact = None if artifact_raw is None else _text(artifact_raw, "artifact")
@@ -161,7 +187,7 @@ class ObservationConfig:
 
 
 def load_observation_config(source: str | Path | Mapping[str, Any]) -> ObservationConfig:
-    """Load and validate a profile without resolving selectors or transport."""
+    """Load and validate observation configuration without resolving selectors or transport."""
     if isinstance(source, Mapping):
         raw = source
     else:
@@ -169,101 +195,34 @@ def load_observation_config(source: str | Path | Mapping[str, Any]) -> Observati
     return ObservationConfig.from_mapping(raw)
 
 
-# Compatibility aliases for callers that use a named debug preset as a profile.
+# Canonical naming is configuration/policy; retain profile aliases for compatibility.
 ObservationRule = ObservationSubscription
 ObservationProfile = ObservationConfig
 load_observation_profile = load_observation_config
+ObservationConfiguration = ObservationConfig
+load_observation_configuration = load_observation_config
 
 
-class ObservationReducer:
-    """Small stateful reducer independent from control execution."""
-
-    def __init__(self, aggregation: str, *, window: int = 1, threshold: float | None = None) -> None:
-        if aggregation not in _AGGREGATIONS:
-            raise ValueError(f"unsupported aggregation {aggregation!r}")
-        self.aggregation = aggregation
-        self.window = _positive_int(window, "window")
-        self.threshold = threshold
-        if threshold is not None and threshold <= 0:
-            raise ValueError("threshold must be positive")
-        self.reset()
-
-    def reset(self) -> None:
-        self._count = 0
-        self._total = 0.0
-        self._minimum: float | None = None
-        self._maximum: float | None = None
-        self._sum_squares = 0.0
-        self._last: object = None
-        self._has_last = False
-        self._previous_value: float | None = None
-        self._previous_time: float | None = None
-
-    def update(self, value: object, *, timestamp: float | None = None) -> object | None:
-        if self.aggregation in {"none", "last"}:
-            return value
-        if self.aggregation == "on_change":
-            if not self._has_last:
-                changed = True
-            elif isinstance(value, (int, float)) and isinstance(self._last, (int, float)):
-                changed = abs(float(value) - float(self._last)) >= float(self.threshold)
-            else:
-                changed = value != self._last
-            if changed:
-                self._last, self._has_last = value, True
-                return value
-            return None
-        if self.aggregation == "counter":
-            self._total += self._number(value)
-            return self._total
-        if self.aggregation == "rate":
-            current = self._number(value)
-            if timestamp is None or self._previous_time is None:
-                self._previous_value, self._previous_time = current, timestamp
-                return None
-            elapsed = float(timestamp) - self._previous_time
-            previous = self._previous_value
-            self._previous_value, self._previous_time = current, float(timestamp)
-            if elapsed <= 0.0 or previous is None:
-                return None
-            return (current - previous) / elapsed
-
-        number = self._number(value)
-        self._count += 1
-        self._total += number
-        self._minimum = number if self._minimum is None else min(self._minimum, number)
-        self._maximum = number if self._maximum is None else max(self._maximum, number)
-        self._sum_squares += number * number
-        if self._count < self.window:
-            return None
-        count = float(self._count)
-        result: float
-        if self.aggregation == "min":
-            result = float(self._minimum)
-        elif self.aggregation == "max":
-            result = float(self._maximum)
-        elif self.aggregation == "mean":
-            result = self._total / count
-        elif self.aggregation == "rms":
-            result = math.sqrt(self._sum_squares / count)
-        else:
-            raise AssertionError("unreachable aggregation")
-        self._count = 0
-        self._total = 0.0
-        self._minimum = self._maximum = None
-        self._sum_squares = 0.0
-        return result
-
-    @staticmethod
-    def _number(value: object) -> float:
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-            raise ValueError("observation reducer expects a finite numeric value")
-        return float(value)
+def _selector_matches(selector: str, signal: str, oid: object) -> bool:
+    if signal.startswith("event:") and not selector.startswith("event:"):
+        return False
+    if not selector.startswith("oid:"):
+        return fnmatchcase(signal, selector)
+    if not isinstance(oid, (tuple, list)) or not all(type(component) is int and component >= 0 for component in oid):
+        return False
+    return fnmatchcase("oid:" + ".".join(str(component) for component in oid), selector)
 
 
-def create_observation_reducer(subscription: ObservationSubscription) -> ObservationReducer:
-    return ObservationReducer(subscription.aggregation, window=subscription.window,
-                              threshold=subscription.threshold)
+def _trigger_matches(trigger: Mapping[str, Any] | None, event: Mapping[str, Any], value: object) -> bool:
+    if trigger is None:
+        return True
+    kind = trigger["kind"]
+    if kind == "event":
+        return event.get("event_name") == trigger["name"]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return False
+    threshold = float(trigger["value"])
+    return float(value) >= threshold if trigger.get("direction", "above") == "above" else float(value) <= threshold
 
 
 class ObservationOverflowError(RuntimeError):
@@ -271,13 +230,14 @@ class ObservationOverflowError(RuntimeError):
 
 
 class ObservationBuffer:
-    """Bounded, transport-neutral buffer for reduced observation records."""
+    """Bounded, transport-neutral buffer for selected observation records."""
 
     def __init__(self, *, max_events: int = 0, max_buffer_bytes: int = 0) -> None:
         self.max_events = _nonnegative_int(max_events, "max_events")
         self.max_buffer_bytes = _nonnegative_int(max_buffer_bytes, "max_buffer_bytes")
         self._records: deque[tuple[dict[str, Any], int, str]] = deque()
         self.bytes_used = 0
+        self.accepted = 0
         self.dropped = 0
         self.stopped = False
 
@@ -289,6 +249,10 @@ class ObservationBuffer:
     @property
     def records(self) -> list[dict[str, Any]]:
         return [record for record, _, _ in self._records]
+
+    @property
+    def pending_count(self) -> int:
+        return len(self._records)
 
     def _fits(self, size: int) -> bool:
         return ((not self.max_events or len(self._records) < self.max_events) and
@@ -304,6 +268,7 @@ class ObservationBuffer:
         if self._fits(size):
             self._records.append((item, size, priority))
             self.bytes_used += size
+            self.accepted += 1
             return True
         if overflow == "stop_trace":
             self.stopped = True
@@ -323,15 +288,21 @@ class ObservationBuffer:
                 if self._fits(size):
                     self._records.append((item, size, priority))
                     self.bytes_used += size
+                    self.accepted += 1
                     self.dropped += 1
                     return True
         self.dropped += 1
         return False
 
-    def drain(self) -> list[dict[str, Any]]:
-        records = self.records
-        self._records.clear()
-        self.bytes_used = 0
+    def drain(self, max_records: int | None = None) -> list[dict[str, Any]]:
+        if max_records is not None:
+            max_records = _positive_int(max_records, "max_records")
+        count = len(self._records) if max_records is None else min(max_records, len(self._records))
+        records = []
+        for _ in range(count):
+            record, size, _ = self._records.popleft()
+            records.append(record)
+            self.bytes_used -= size
         return records
 
 
@@ -340,19 +311,61 @@ class ObservationCollector:
 
     The collector is deliberately transport-neutral.  An execution session can
     subscribe this callable to its existing event stream; selected node outputs
-    are reduced before they are handed to a later stream or ring-buffer
+    are handed to a later stream or ring-buffer
     backend.  It is bounded by the configured event count and never changes
     control execution.
     """
 
-    def __init__(self, config: ObservationConfig) -> None:
+    def __init__(self, config: ObservationConfig, *, artifact: Any | None = None,
+                 declared_events: Iterable[str] | None = None) -> None:
         self.config = config
-        self._reducers = {
-            (subscription.id, selector): create_observation_reducer(subscription)
+        if artifact is not None and declared_events is not None:
+            raise ValueError("provide artifact or declared_events, not both")
+        if artifact is not None and config.artifact is not None:
+            artifact_id = getattr(artifact, "id", None)
+            if artifact_id != config.artifact:
+                raise ValueError(
+                    f"observation configuration targets artifact {config.artifact!r}, "
+                    f"got {artifact_id!r}"
+                )
+        if artifact is not None:
+            declared_events = getattr(artifact, "events", ())
+        event_triggers = {
+            subscription.trigger["name"]
+            for subscription in config.rules
+            if subscription.trigger is not None and subscription.trigger["kind"] == "event"
+        }
+        if event_triggers and declared_events is None:
+            raise ValueError("declared_events are required for event triggers")
+        self.declared_events = None if declared_events is None else frozenset(
+            _identifier(event, "declared event") for event in declared_events
+        )
+        unknown_events = event_triggers - (self.declared_events or frozenset())
+        if unknown_events:
+            raise ValueError(f"observation references undeclared events: {sorted(unknown_events)}")
+        event_selectors = {
+            selector[6:]
             for subscription in config.rules
             for selector in subscription.selectors
+            if selector.startswith("event:")
         }
+        if event_selectors and declared_events is None:
+            raise ValueError("declared_events are required for event selectors")
+        unmatched_selectors = sorted(
+            selector for selector in event_selectors
+            if not any(fnmatchcase(event, selector) for event in self.declared_events or ())
+        )
+        if unmatched_selectors:
+            raise ValueError(
+                f"observation references no declared events for selectors: {unmatched_selectors}"
+            )
         self._seen = {subscription.id: 0 for subscription in config.rules}
+        self._last_sample_time: dict[str, float | None] = {subscription.id: None for subscription in config.rules}
+        self._last_global_sample_time: float | None = None
+        self._protocol_sequence = 0
+        self._burst_remaining: dict[str, int | None] = {
+            subscription.id: subscription.max_records_per_rule for subscription in config.rules
+        }
         self.buffer = ObservationBuffer(max_events=config.max_events,
                                         max_buffer_bytes=config.max_buffer_bytes)
 
@@ -364,48 +377,131 @@ class ObservationCollector:
     def dropped(self) -> int:
         return self.buffer.dropped
 
+    @property
+    def accepted_count(self) -> int:
+        return self.buffer.accepted
+
+    @property
+    def pending_count(self) -> int:
+        return self.buffer.pending_count
+
     def __call__(self, event: Mapping[str, Any]) -> None:
         self.handle(event)
 
     def handle(self, event: Mapping[str, Any]) -> None:
-        """Consume one execution event and retain only reduced observations."""
-        if event.get("kind") != "node_step":
-            return
-        signals = event.get("output_signals", ())
-        values = event.get("outputs", ())
-        if not isinstance(signals, (tuple, list)) or not isinstance(values, (tuple, list)):
-            return
-        observations = list(zip(signals, values))
-        state = event.get("state_after", {})
-        if isinstance(state, Mapping):
-            node_path = str(event.get("node", ""))
-            observations.extend((f"{node_path}.state.{name}", value)
-                                for name, value in state.items())
-        timestamp = event.get("timestamp", event.get("tick"))
+        """Consume one execution event and retain selected raw observations."""
+        event_kind = event.get("kind")
+        functional_event = event_kind == "functional_event"
+        if functional_event:
+            event_name = event.get("event_name")
+            if not isinstance(event_name, str) or not event_name:
+                return
+            observations = [(f"event:{event_name}", event.get("payload"), None)]
+        else:
+            if event_kind != "node_step":
+                return
+            signals = event.get("output_signals", ())
+            values = event.get("outputs", ())
+            if not isinstance(signals, (tuple, list)) or not isinstance(values, (tuple, list)):
+                return
+            signal_oids = event.get("signal_oids", {})
+            if not isinstance(signal_oids, Mapping):
+                signal_oids = {}
+            observations = [(signal, value, signal_oids.get(signal)) for signal, value in zip(signals, values)]
+            state = event.get("state_after", {})
+            if isinstance(state, Mapping):
+                node_path = str(event.get("node", ""))
+                observations.extend((f"{node_path}.state.{name}", value, None)
+                                    for name, value in state.items())
+        global_sample_eligible = True
+        if self.config.max_event_rate:
+            if (type(event.get("timestamp")) not in (int, float) or
+                    not math.isfinite(float(event["timestamp"]))):
+                raise ValueError("event timestamp is required for max_event_rate")
+            timestamp = float(event["timestamp"])
+            if (self._last_global_sample_time is not None and
+                    timestamp < self._last_global_sample_time):
+                raise ValueError("event timestamp moved backwards for max_event_rate")
+            global_sample_eligible = (self._last_global_sample_time is None or
+                                      timestamp - self._last_global_sample_time >= 1.0 / self.config.max_event_rate)
         for subscription in self.config.rules:
+            if self._burst_remaining[subscription.id] == 0:
+                continue
             self._seen[subscription.id] += 1
             if (self._seen[subscription.id] - 1) % subscription.decimation:
                 continue
-            for signal, value in observations:
+            if not global_sample_eligible:
+                continue
+            sample_eligible = True
+            if subscription.rate_hz is not None:
+                if (type(event.get("timestamp")) not in (int, float) or
+                        not math.isfinite(float(event["timestamp"]))):
+                    raise ValueError(f"event timestamp is required for rate_hz rule '{subscription.id}'")
+                timestamp = float(event["timestamp"])
+                previous = self._last_sample_time[subscription.id]
+                if previous is not None and timestamp < previous:
+                    raise ValueError(f"event timestamp moved backwards for rule '{subscription.id}'")
+                sample_eligible = previous is None or timestamp - previous >= 1.0 / subscription.rate_hz
+            for signal, value, oid in observations:
                 for selector in subscription.selectors:
-                    if not fnmatchcase(str(signal), selector):
+                    if self._burst_remaining[subscription.id] == 0:
+                        break
+                    if not _selector_matches(selector, str(signal), oid):
                         continue
-                    reduced = self._reducers[(subscription.id, selector)].update(
-                        value, timestamp=timestamp if isinstance(timestamp, (int, float)) else None)
-                    if reduced is None:
+                    if not _trigger_matches(subscription.trigger, event, value):
                         continue
-                    self.buffer.append({
+                    if not sample_eligible:
+                        continue
+                    if subscription.rate_hz is not None:
+                        self._last_sample_time[subscription.id] = float(event["timestamp"])
+                        sample_eligible = False
+                    accepted = self.buffer.append({
                         "kind": subscription.kind,
                         "rule": subscription.id,
                         "signal": signal,
-                        "value": reduced,
+                        "value": value,
                         "tick": event.get("tick"),
                         "sequence": event.get("sequence", event.get("tick")),
                         "timestamp": event.get("timestamp"),
                         "dt": event.get("dt"),
                         "attempt_id": event.get("attempt_id"),
+                        **({"event_name": event["event_name"]} if functional_event else {}),
                     }, priority=subscription.priority, overflow=subscription.overflow)
+                    if accepted and self._burst_remaining[subscription.id] is not None:
+                        self._burst_remaining[subscription.id] -= 1
+                    if accepted and self.config.max_event_rate:
+                        self._last_global_sample_time = float(event["timestamp"])
+                        global_sample_eligible = False
 
-    def drain(self) -> list[dict[str, Any]]:
-        """Return and clear reduced records without affecting reducer state."""
-        return self.buffer.drain()
+    def drain(self, max_records: int | None = None) -> list[dict[str, Any]]:
+        """Return at most a bounded batch for an external sink."""
+        return self.buffer.drain(max_records)
+
+    def drain_protocol(self, max_records: int | None = None,
+                       *, source_prefix: str = "pipeline") -> list[ObservationEvent]:
+        """Drain records as transport-neutral observation protocol events."""
+        prefix = ObjectReference(source_prefix).path
+        protocol_events = []
+        for record in self.drain(max_records):
+            self._protocol_sequence += 1
+            signal = str(record["signal"])
+            source_path = f"{prefix}.{signal.replace(':', '.')}"
+            timestamp = record["timestamp"]
+            if type(timestamp) not in (int, float) or not math.isfinite(float(timestamp)):
+                timestamp = 0.0
+            sequence = record["sequence"]
+            if type(sequence) is not int or sequence < 0:
+                sequence = 0
+            metadata = {key: record[key] for key in ("rule", "tick", "dt", "attempt_id")
+                        if record.get(key) is not None}
+            protocol_events.append(ObservationEvent(
+                event_id=f"{self.config.id}:{self._protocol_sequence}",
+                source=ObjectReference(source_path),
+                kind=record["kind"],
+                value=record["value"],
+                timestamp=float(timestamp),
+                sequence=sequence,
+                metadata=metadata,
+                event_name=record.get("event_name"),
+            ))
+        return protocol_events

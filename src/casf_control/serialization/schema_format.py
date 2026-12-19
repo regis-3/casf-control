@@ -19,7 +19,7 @@ from ..models.schema import CdcSpec, Link, NodeSpec
 
 _NODE_FIELDS = {
     "id", "oid", "type", "types", "domain", "unit", "params", "state_init", "labels",
-    "in", "out", "ports", "nodes", "children", "links", "domains", "units",
+    "in", "out", "ports", "nodes", "children", "links", "domains", "units", "events",
 }
 
 
@@ -142,6 +142,21 @@ def _units(value: Any, label: str) -> dict[str, str]:
     return dict(units)
 
 
+def _events(value: Any, label: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ValueError(f"{label} must be an array")
+    events = []
+    for index, event in enumerate(value):
+        if not isinstance(event, str) or not event or any(not is_name(part) for part in event.split(".")):
+            raise ValueError(f"{label}[{index}] must be a dotted event name")
+        events.append(event)
+    if len(events) != len(set(events)):
+        raise ValueError(f"{label} must not contain duplicates")
+    return tuple(events)
+
+
 def _expand_link_endpoint(value: object, label: str) -> tuple[str, ...]:
     if not isinstance(value, str) or not value:
         raise ValueError(f"{label} must be a non-empty endpoint")
@@ -260,6 +275,7 @@ def _node(item: dict[str, Any], label: str, spec_type: type[NodeSpec]) -> NodeSp
         state_init=_fields(item.get("state_init", {}), f"{label}.state_init"),
         domains=_domains(item.get("domains", {}), f"{label}.domains"),
         units=_units(item.get("units", {}), f"{label}.units"),
+        events=_events(item.get("events", []), f"{label}.events"),
         types={name: StructType(name, fields)
                for name, fields in _object(item.get("types", {}), f"{label}.types").items()},
         nodes=_children(item, label, spec_type),

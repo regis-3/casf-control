@@ -54,6 +54,8 @@ def _encode(node: Node) -> dict[str, Any]:
         result["unit"] = node.unit
     if node.labels:
         result["labels"] = list(node.labels)
+    if node.events:
+        result["events"] = list(node.events)
     return result
 
 

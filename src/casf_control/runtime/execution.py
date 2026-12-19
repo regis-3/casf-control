@@ -212,6 +212,19 @@ class ExecutionSession:
 
         return unsubscribe
 
+    def publish_event(self, event_name: str, payload: Any = None) -> None:
+        """Publish one declared functional event without changing model state."""
+        if not isinstance(event_name, str) or event_name not in self.pipeline.events:
+            raise ValueError(f"Event {event_name!r} is not declared by the Pipeline")
+        self._emit({
+            "kind": "functional_event",
+            "event_name": event_name,
+            "tick": self.tick,
+            "sequence": self.tick,
+            "timestamp": self.elapsed_s,
+            "payload": deepcopy(payload),
+        })
+
     def _emit(self, event: dict[str, Any]) -> None:
         self.events.append(deepcopy(event))
         for callback in tuple(self._subscribers):

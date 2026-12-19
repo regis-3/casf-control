@@ -40,6 +40,7 @@ class Node:
         self.unit: str | None = None
         self.labels: tuple[str, ...] = ()
         self.signal_units: dict[str, str] = {}
+        self.events: tuple[str, ...] = ()
         self.input_types = {port: self.input_types.get(port, "f32") for port in self.input_ports}
         self.output_types = {port: self.output_types.get(port, "f32") for port in self.output_ports}
 

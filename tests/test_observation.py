@@ -1,8 +1,7 @@
-import math
 import unittest
 
-from casf_control import (Gain, ObservationBuffer, ObservationCollector, ObservationConfig, ObservationReducer,
-                          Pipeline, create_observation_reducer, load_observation_config)
+from casf_control import (Gain, ObservationBuffer, ObservationCollector, ObservationConfig, ObservationConfiguration,
+                          Pipeline, load_observation_config)
 
 
 class ObservationProfileTests(unittest.TestCase):
@@ -27,11 +26,79 @@ class ObservationProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "budget"):
             fault.append({"value": 3}, overflow="fault")
 
-    def test_collector_reduces_existing_node_step_events(self):
+    def test_buffer_drain_can_be_bounded_for_external_sink(self):
+        buffer = ObservationBuffer(max_events=3)
+        for value in (1, 2, 3):
+            self.assertTrue(buffer.append({"value": value}))
+        self.assertEqual(buffer.drain(max_records=2), [{"value": 1}, {"value": 2}])
+        self.assertEqual(buffer.records, [{"value": 3}])
+        self.assertGreater(buffer.bytes_used, 0)
+        self.assertEqual(buffer.drain(), [{"value": 3}])
+        self.assertEqual(buffer.bytes_used, 0)
+
+    def test_collector_drain_exposes_bounded_sink_batch(self):
+        collector = ObservationCollector(load_observation_config({
+            "id": "sink", "rules": [{"id": "x", "selectors": "x"}],
+        }))
+        for value in (1.0, 2.0):
+            collector({"kind": "node_step", "output_signals": ("x",), "outputs": (value,)})
+        self.assertEqual([record["value"] for record in collector.drain(max_records=1)], [1.0])
+        self.assertEqual([record["value"] for record in collector.drain()], [2.0])
+
+    def test_collector_exposes_buffer_counters(self):
+        collector = ObservationCollector(load_observation_config({
+            "id": "status", "rules": [{"id": "x", "selectors": "x"}],
+        }))
+        collector({"kind": "node_step", "output_signals": ("x",), "outputs": (1.0,)})
+        collector({"kind": "node_step", "output_signals": ("x",), "outputs": (2.0,)})
+        self.assertEqual(collector.accepted_count, 2)
+        self.assertEqual(collector.pending_count, 2)
+        collector.drain(max_records=1)
+        self.assertEqual(collector.pending_count, 1)
+
+    def test_collector_can_drain_neutral_observation_events(self):
+        collector = ObservationCollector(load_observation_config({
+            "id": "protocol", "rules": [{"id": "x", "selectors": "x"}],
+        }))
+        collector({"kind": "node_step", "tick": 3, "sequence": 3, "timestamp": 0.25,
+                   "output_signals": ("x",), "outputs": (1.5,)})
+        event, = collector.drain_protocol(source_prefix="control")
+        self.assertEqual(event.source.path, "control.x")
+        self.assertEqual(event.kind, "metric")
+        self.assertEqual(event.value, 1.5)
+        self.assertEqual(event.sequence, 3)
+        self.assertEqual(event.metadata["rule"], "x")
+
+    def test_collector_preserves_functional_event_in_neutral_protocol(self):
+        artifact = Pipeline("events", inputs=(), outputs=())
+        artifact.events = ("sample.ready",)
+        collector = ObservationCollector(load_observation_config({
+            "id": "protocol", "rules": [{"id": "ready", "selectors": "event:sample.*", "kind": "event"}],
+        }), artifact=artifact)
+        collector({"kind": "functional_event", "event_name": "sample.ready",
+                   "timestamp": 1.25, "sequence": 4, "payload": {"count": 1}})
+        event, = collector.drain_protocol(source_prefix="control")
+        self.assertEqual(event.source.path, "control.event.sample.ready")
+        self.assertEqual(event.event_name, "sample.ready")
+        self.assertEqual(event.value, {"count": 1})
+        self.assertEqual(event.kind, "event")
+
+    def test_protocol_drain_keeps_unread_records_bounded(self):
+        collector = ObservationCollector(load_observation_config({
+            "id": "protocol", "rules": [{"id": "x", "selectors": "x"}],
+        }))
+        for value in (1.0, 2.0):
+            collector({"kind": "node_step", "output_signals": ("x",), "outputs": (value,)})
+        first, = collector.drain_protocol(max_records=1)
+        self.assertEqual(first.value, 1.0)
+        second, = collector.drain_protocol()
+        self.assertEqual(second.value, 2.0)
+
+    def test_collector_observes_existing_node_step_events(self):
         config = load_observation_config({
             "id": "debug",
             "limits": {"max_events": 2},
-            "rules": [{"id": "terms", "selectors": "gyro.yaw.*", "aggregation": "last"}],
+            "rules": [{"id": "terms", "selectors": "gyro.yaw.*"}],
         })
         collector = ObservationCollector(config)
         collector({"kind": "tick_committed", "tick": 1})
@@ -70,6 +137,139 @@ class ObservationProfileTests(unittest.TestCase):
         self.assertEqual(collector.records[0]["value"], 0.12)
         self.assertEqual(collector.records[0]["dt"], 0.01)
 
+    def test_collector_can_select_signal_by_logical_oid(self):
+        collector = ObservationCollector(load_observation_config({
+            "id": "oid", "rules": [{"id": "command", "selectors": "oid:1.3.*"}],
+        }))
+        collector({
+            "kind": "node_step", "tick": 1, "output_signals": ("gyro.term.out", "gyro.other.out"),
+            "outputs": (3.0, 4.0),
+            "signal_oids": {"gyro.term.out": (1, 3, 7), "gyro.other.out": (1, 4, 2)},
+        })
+        self.assertEqual([record["value"] for record in collector.records], [3.0])
+        self.assertEqual(collector.records[0]["signal"], "gyro.term.out")
+
+    def test_invalid_logical_oid_selector_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "logical OID"):
+            load_observation_config({
+                "id": "oid", "rules": [{"id": "bad", "selectors": "oid:1.term"}],
+            })
+
+    def test_threshold_trigger_gates_observation(self):
+        collector = ObservationCollector(load_observation_config({
+            "id": "trigger", "rules": [{
+                "id": "high", "selectors": "gyro.term.out",
+                "trigger": {"kind": "threshold", "value": 2.0, "direction": "above"},
+            }],
+        }))
+        for value in (1.0, 2.0, 3.0):
+            collector({"kind": "node_step", "tick": value, "output_signals": ("gyro.term.out",),
+                       "outputs": (value,)})
+        self.assertEqual([record["value"] for record in collector.records], [2.0, 3.0])
+
+    def test_event_trigger_requires_matching_event_name(self):
+        collector = ObservationCollector(load_observation_config({
+            "id": "trigger", "rules": [{
+                "id": "armed", "selectors": "gyro.term.out",
+                "trigger": {"kind": "event", "name": "sample.ready"},
+            }],
+        }), declared_events={"sample.ready"})
+        base = {"kind": "node_step", "tick": 1, "output_signals": ("gyro.term.out",), "outputs": (4.0,)}
+        collector(base)
+        collector({**base, "event": "sample.ready"})
+        self.assertEqual(collector.records, [])
+        collector({**base, "event_name": "sample.ready"})
+        self.assertEqual([record["value"] for record in collector.records], [4.0])
+
+    def test_event_trigger_requires_artifact_event_catalog(self):
+        config = load_observation_config({
+            "id": "trigger", "rules": [{
+                "id": "armed", "selectors": "x",
+                "trigger": {"kind": "event", "name": "sample.ready"},
+            }],
+        })
+        with self.assertRaisesRegex(ValueError, "declared_events"):
+            ObservationCollector(config)
+        with self.assertRaisesRegex(ValueError, "undeclared events"):
+            ObservationCollector(config, declared_events={"other.event"})
+
+    def test_event_trigger_binds_to_functional_artifact_catalog(self):
+        artifact = Pipeline("gyro", inputs=("x",), outputs=("y",))
+        artifact.events = ("sample.ready",)
+        config = load_observation_config({
+            "id": "trigger", "rules": [{
+                "id": "armed", "selectors": "x",
+                "trigger": {"kind": "event", "name": "sample.ready"},
+            }],
+        })
+        collector = ObservationCollector(config, artifact=artifact)
+        collector({"kind": "node_step", "event_name": "sample.ready",
+                   "output_signals": ("x",), "outputs": (1.0,)})
+        self.assertEqual(collector.records[0]["value"], 1.0)
+
+    def test_event_selector_materializes_published_functional_event(self):
+        artifact = Pipeline("events", inputs=(), outputs=())
+        artifact.events = ("sample.ready",)
+        config = load_observation_config({
+            "id": "events", "rules": [{"id": "ready", "selectors": "event:sample.*", "kind": "event"}],
+        })
+        collector = ObservationCollector(config, artifact=artifact)
+        session = artifact.start()
+        session.subscribe(collector)
+        session.publish_event("sample.ready", {"count": 1})
+        self.assertEqual(collector.records[0]["event_name"], "sample.ready")
+        self.assertEqual(collector.records[0]["value"], {"count": 1})
+
+    def test_signal_selector_does_not_capture_functional_event(self):
+        artifact = Pipeline("events", inputs=(), outputs=())
+        artifact.events = ("sample.ready",)
+        config = load_observation_config({
+            "id": "events", "rules": [{"id": "signals", "selectors": "*"}],
+        })
+        collector = ObservationCollector(config, artifact=artifact)
+        session = artifact.start()
+        session.subscribe(collector)
+        session.publish_event("sample.ready", {"count": 1})
+        self.assertEqual(collector.records, [])
+
+    def test_event_selector_requires_artifact_event_catalog(self):
+        config = load_observation_config({
+            "id": "events", "rules": [{"id": "ready", "selectors": "event:sample.*"}],
+        })
+        with self.assertRaisesRegex(ValueError, "declared_events"):
+            ObservationCollector(config)
+
+    def test_event_selector_must_match_artifact_event_catalog(self):
+        artifact = Pipeline("events", inputs=(), outputs=())
+        artifact.events = ("sample.ready",)
+        config = load_observation_config({
+            "id": "events", "rules": [{"id": "missing", "selectors": "event:missing.*"}],
+        })
+        with self.assertRaisesRegex(ValueError, "no declared events"):
+            ObservationCollector(config, artifact=artifact)
+
+    def test_observation_configuration_binds_to_named_artifact(self):
+        artifact = Pipeline("events", inputs=(), outputs=())
+        config = load_observation_config({
+            "id": "events", "artifact": "other", "rules": [],
+        })
+        with self.assertRaisesRegex(ValueError, "targets artifact"):
+            ObservationCollector(config, artifact=artifact)
+
+    def test_empty_event_selector_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "empty functional event selector"):
+            load_observation_config({
+                "id": "events", "rules": [{"id": "empty", "selectors": "event:"}],
+            })
+
+    def test_invalid_trigger_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "trigger.kind"):
+            load_observation_config({
+                "id": "trigger", "rules": [{
+                    "id": "bad", "selectors": "x", "trigger": {"kind": "timer"},
+                }],
+            })
+
     def test_collector_can_subscribe_to_execution_session(self):
         model = Pipeline("gyro", inputs=("error",), outputs=("command",))
         model.add(Gain("term", k=2.0), inputs={"in": "in.error"})
@@ -85,6 +285,46 @@ class ObservationProfileTests(unittest.TestCase):
         self.assertEqual(collector.records[0]["signal"], "gyro.term.out")
         self.assertEqual(collector.records[0]["value"], 6.0)
 
+    def test_rate_hz_limits_raw_observations_by_event_timestamp(self):
+        collector = ObservationCollector(load_observation_config({
+            "id": "sampling", "rules": [{"id": "slow", "selectors": "x", "rate_hz": 10}],
+        }))
+        for timestamp, value in ((0.0, 1.0), (0.05, 2.0), (0.11, 3.0)):
+            collector({"kind": "node_step", "timestamp": timestamp,
+                       "output_signals": ("x",), "outputs": (value,)})
+        self.assertEqual([record["value"] for record in collector.records], [1.0, 3.0])
+
+    def test_rate_hz_requires_monotonic_event_timestamp(self):
+        collector = ObservationCollector(load_observation_config({
+            "id": "sampling", "rules": [{"id": "slow", "selectors": "x", "rate_hz": 10}],
+        }))
+        with self.assertRaisesRegex(ValueError, "timestamp is required"):
+            collector({"kind": "node_step", "output_signals": ("x",), "outputs": (1.0,)})
+        collector({"kind": "node_step", "timestamp": 1.0,
+                   "output_signals": ("x",), "outputs": (1.0,)})
+        with self.assertRaisesRegex(ValueError, "moved backwards"):
+            collector({"kind": "node_step", "timestamp": 0.5,
+                       "output_signals": ("x",), "outputs": (2.0,)})
+
+    def test_burst_events_stops_rule_after_bounded_emissions(self):
+        collector = ObservationCollector(load_observation_config({
+            "id": "trace", "rules": [{"id": "bounded", "selectors": "x", "max_records_per_rule": 2}],
+        }))
+        for value in (1.0, 2.0, 3.0):
+            collector({"kind": "node_step", "output_signals": ("x",), "outputs": (value,)})
+        self.assertEqual([record["value"] for record in collector.records], [1.0, 2.0])
+
+    def test_global_max_event_rate_limits_all_rules(self):
+        collector = ObservationCollector(load_observation_config({
+            "id": "sampling", "limits": {"max_event_rate": 10},
+            "rules": [{"id": "x", "selectors": "x"}, {"id": "y", "selectors": "y"}],
+        }))
+        for timestamp, value in ((0.0, 1.0), (0.05, 2.0), (0.11, 3.0)):
+            collector({"kind": "node_step", "timestamp": timestamp,
+                       "output_signals": ("x", "y"), "outputs": (value, value)})
+        self.assertEqual([(record["signal"], record["value"]) for record in collector.records],
+                         [("x", 1.0), ("x", 3.0)])
+
     def test_profile_validates_rules_and_limits(self):
         profile = load_observation_config({
             "id": "gyro_debug",
@@ -95,43 +335,13 @@ class ObservationProfileTests(unittest.TestCase):
                 "id": "yaw_terms",
                 "selectors": ["gyro.yaw.error", "gyro.yaw.p_term"],
                 "kind": "metric",
-                "aggregation": "mean",
-                "window": 10,
                 "rate_hz": 100,
                 "destination": "ring_buffer",
             }],
         })
         self.assertIsInstance(profile, ObservationConfig)
-        self.assertEqual(profile.rules[0].window, 10)
         self.assertEqual(profile.max_buffer_bytes, 4096)
-
-    def test_windowed_reducers_emit_only_at_window_boundary(self):
-        reducer = ObservationReducer("mean", window=3)
-        self.assertIsNone(reducer.update(1.0))
-        self.assertIsNone(reducer.update(2.0))
-        self.assertEqual(reducer.update(4.0), 7.0 / 3.0)
-
-        reducer = ObservationReducer("rms", window=2)
-        self.assertIsNone(reducer.update(3.0))
-        self.assertEqual(reducer.update(4.0), math.sqrt(12.5))
-
-    def test_counter_rate_and_on_change_reducers(self):
-        counter = ObservationReducer("counter")
-        self.assertEqual(counter.update(2), 2.0)
-        self.assertEqual(counter.update(3), 5.0)
-
-        rate = ObservationReducer("rate")
-        self.assertIsNone(rate.update(10.0, timestamp=1.0))
-        self.assertEqual(rate.update(14.0, timestamp=3.0), 2.0)
-
-        profile = load_observation_config({
-            "id": "debug",
-            "rules": [{"id": "change", "selectors": "x", "aggregation": "on_change", "threshold": 0.5}],
-        })
-        change = create_observation_reducer(profile.rules[0])
-        self.assertEqual(change.update(1.0), 1.0)
-        self.assertIsNone(change.update(1.2))
-        self.assertEqual(change.update(1.6), 1.6)
+        self.assertIs(ObservationConfiguration, ObservationConfig)
 
     def test_duplicate_rule_id_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -143,11 +353,10 @@ class ObservationProfileTests(unittest.TestCase):
                 ],
             })
 
-    def test_unsupported_aggregation_is_rejected(self):
-        with self.assertRaises(ValueError):
+    def test_removed_aggregation_fields_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "aggregation"):
             load_observation_config({
-                "id": "debug",
-                "rules": [{"id": "r", "selectors": "a", "aggregation": "median"}],
+                "id": "debug", "rules": [{"id": "old", "selectors": "x", "aggregation": "mean"}],
             })
 
 

@@ -187,6 +187,7 @@ class NodeSpec:
     links: tuple[Link, ...] = ()
     domains: dict[str, Any] = field(default_factory=dict)
     units: dict[str, str] = field(default_factory=dict)
+    events: tuple[str, ...] = ()
     types: dict[str, StructType] = field(default_factory=dict)
     labels: tuple[str, ...] = ()
 

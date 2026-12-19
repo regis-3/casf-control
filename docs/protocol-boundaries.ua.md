@@ -35,7 +35,7 @@ metrics, diagnostics, trace і visualization. Він переносить:
 - signal samples і node outputs;
 - node state/state fields;
 - execution timing (`timestamp`, `dt`, `sequence`);
-- reducer/aggregation results;
+- declared functional events and bounded trace records;
 - faults, counters і bounded trace events.
 
 Він посилається на functional `path`/node OID і не повинен перетворювати
@@ -43,8 +43,19 @@ telemetry event на control command.
 
 Мінімальна observation event structure містить `version`, `plane: observation`,
 `event_id`, `source`, `kind`, `value`, `timestamp`, `sequence` і `metadata`.
+Для functional event додатково використовується `event_name`, який має бути
+оголошений у відповідному Pipeline event catalog.
 `kind` може бути `signal`, `metric`, `log`, `diagnostic`, `trace`, `state` або
 розширеним application kind.
+
+Для metric observation `signal`/`source` ідентифікує вимірювану величину,
+а `value` містить її один конкретний sample. Це не означає автоматичну
+агрегацію: average, counter або histogram є окремою похідною операцією
+зовнішнього consumer-а.
+
+Observation collector може передати bounded batch у цей protocol через
+`drain_protocol()`. Метод лише перетворює вже накопичені записи і не виконує
+transport або control actions.
 
 ## Спільний transport
 

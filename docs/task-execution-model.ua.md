@@ -43,6 +43,11 @@ Application-level `TaskSpec` визначає, як artifact запустити:
 Observation, trace, metrics і diagnostics належать цьому рівню, бо саме
 обв'язка знає, куди передавати дані та скільки пам'яті дозволити для буфера.
 
+У metric observation `signal` визначає, що вимірюється, а `value` є одним
+конкретним sample цього signal у вказаному tick/time. Collector не рахує
+average, `Counter` або інший reducer: кожен прийнятий sample залишається
+окремим bounded record.
+
 ```json
 {
   "id": "gyro_control_task",
@@ -60,7 +65,8 @@ Observation, trace, metrics і diagnostics належать цьому рівн�
         "id": "control_metrics",
         "select": "gyro.*",
         "kind": "metric",
-        "reducer": "last"
+        "rate_hz": 100,
+        "decimation": 1
       }
     ]
   }
