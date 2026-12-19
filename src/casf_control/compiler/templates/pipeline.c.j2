@@ -1,0 +1,258 @@
+/* Generated from the control model execution plan.
+ * The tables bind node objects and CDC routes to signal slots.
+ * The public entry points use the shared C session to run one domain.
+ */
+#include "{{ symbol }}_pipeline.h"
+
+{% macro array(type, name, items, zero='0') -%}
+static const {{ type }} {{ name }}[] = {
+{% for item in items %}
+    {{ caller(item) }},
+{% else %}
+    {{ zero }},
+{% endfor %}
+};
+{%- endmacro %}
+{% macro span(prefix, group) -%}
+.{{ prefix }}_offset = {{ group.offset }}u, .{{ prefix }}_count = {{ group.count }}u
+{%- endmacro %}
+
+{% if layout.scalar_only %}
+static uint32_t scalar_cells[{{ [1, layout.signal_names | length] | max }}];
+static uint32_t pending_scalar_cells[{{ [1, layout.signal_names | length] | max }}];
+static CsScalarStorage scalar_storage = {
+    .cells = scalar_cells,
+    .count = {{ layout.signal_names | length }}u,
+};
+static CsScalarStorage pending_scalar_storage = {
+    .cells = pending_scalar_cells,
+    .count = {{ layout.signal_names | length }}u,
+};
+{% else %}
+static CsValue pool[{{ [1, layout.signal_names | length] | max }}];
+static CsValue pending_pool[{{ [1, layout.signal_names | length] | max }}];
+{% endif %}
+{% for row in layout.rows if row.node.type.expression %}
+static const CsExpressionInstruction {{ row.node.name }}_expression_instructions[] = {
+{% for instruction in row.node.expression_program.to_c_instructions() %}
+    {.opcode = {{ instruction.opcode }}, .argument = {{ instruction.argument }}u,
+     .constant = {{ instruction.constant | c_float }}},
+{% endfor %}
+};
+static const CsExpressionProgram {{ row.node.name }}_expression_program = {
+    .instructions = {{ row.node.name }}_expression_instructions,
+    .instruction_count = {{ row.node.expression_program.to_c_instructions() | length }}u,
+    .max_stack = {{ row.node.expression_program.max_stack }}u,
+};
+static const CsNodeType {{ row.node.name }}_expression_type = {
+    .sample_type = CS_VALUE_F32,
+    .input_count = {{ row.inputs | length }}u,
+    .step = cs_expression_node_step,
+};
+{% endfor %}
+{% for row in layout.rows %}
+static {{ row.node.type.struct }} {{ row.node.name }} = {
+{% if row.node.type.expression %}
+    .node = {.type = &{{ row.node.name }}_expression_type},
+    .program = &{{ row.node.name }}_expression_program,
+{% elif row.node.type.struct == 'CsNode' %}
+    .type = &{{ row.node.type.descriptor }},
+{% else %}
+    .node = {.type = &{{ row.node.type.descriptor }}},
+{% endif %}
+}; /* {{ row.path | c_comment }} */
+{% endfor %}
+
+{% call(slot) array('uint32_t', 'instruction_inputs', layout.instruction_inputs) %}{{ slot }}u{% endcall %}
+
+static const CsNodeOid node_oids[] = {
+{% for row in layout.node_oids %}
+    {.path = {{ row.path | c_string }},
+     .components = { {% for component in row.components %}{{ component }}u, {% else %}0u, {% endfor %} },
+     .component_count = {{ row.components | length }}u},
+{% else %}
+    {0},
+{% endfor %}
+};
+
+static const char *const node_type_names[] = {
+{% for row in layout.rows %}
+    {{ row.node.wire_type | c_string }},
+{% else %}
+    NULL,
+{% endfor %}
+};
+
+{% call(row) array('CsInstruction', 'instructions', layout.rows, '{0}') %}
+{
+        .path = {{ row.path | c_string }},
+        .node = &{{ row.node.name }}{{ '' if row.node.type.struct == 'CsNode' else '.node' }},
+        .input_offset = {{ row.input_offset }}u,
+        .input_count = {{ row.inputs | length }}u,
+        .output = {{ row.output }}u,
+    }
+{%- endcall %}
+
+{% call(row) array('CsTickRow', 'tick_rows', layout.tick_rows, '{0}') %}
+{.kind = {{ row.kind }}, .index = {{ row.index }}u}
+{%- endcall %}
+
+{% call(domain) array('CsDomainDesc', 'domains', layout.domains, '{0}') %}
+{
+        .name = {{ domain.name | c_string }},
+        {{ span('row', domain.rows) }},
+        .tick_rows = &tick_rows[{{ domain.tick_rows.offset }}u],
+        .tick_row_count = {{ domain.tick_rows.count }}u,
+        .default_dt = {{ (domain.default_dt or 0.0) | c_float }},
+        .min_dt = {{ domain.min_dt | c_float }},
+        .max_dt = {{ domain.max_dt | c_float }},
+        .has_default_dt = {{ 0 if domain.default_dt is none else 1 }}u,
+    }
+{%- endcall %}
+
+{% call(channel) array('CsCdcDesc', 'channels', layout.channels, '{0}') %}
+{
+        .link_id = {{ channel.link_id | c_string }},
+        .mode = {{ channel.mode }},
+        .src_slot = {{ channel.src_slot }}u,
+        .dst_slot = {{ channel.dst_slot }}u,
+        .from_domain = {{ channel.from_domain }}u,
+        .to_domain = {{ channel.to_domain }}u,
+        .fifo_offset = {{ channel.fifo_offset }}u,
+        .fifo_capacity = {{ channel.fifo_capacity }}u,
+        .init = {{ channel.init | c_value(channel.dtype) }},
+    }
+{%- endcall %}
+
+
+{% call(row) array('uint32_t', 'domain_rows', layout.domain_rows) %}{{ row }}u{% endcall %}
+
+
+{% call(value) array('CsFloatField', 'config', layout.config.values(), '{0}') %}
+{.value = &{{ value.target }}, .initial = {{ value.initial | c_float }}, .name = {{ value.name | c_string }}{% if value.nonnegative %}, .nonnegative = true{% endif %}}
+{%- endcall %}
+
+{% call(value) array('CsFloatField', 'node_initial_state', layout.node_initial_state, '{0}') %}
+{.value = &{{ value.target }}, .initial = {{ value.initial | c_float }}}
+{%- endcall %}
+
+{% call(slot) array('uint32_t', 'input_slots', layout.inputs.values()) %}{{ slot }}u{% endcall %}
+
+{% call(slot) array('uint32_t', 'output_slots', layout.outputs.values()) %}{{ slot }}u{% endcall %}
+
+static const char *const signal_names[] = {
+{% for name in layout.signal_names %}
+    {{ name | c_string }},
+{% else %}
+    NULL,
+{% endfor %}
+};
+
+{% call(kind) array('CsValueType', 'slot_types', layout.slot_types) %}{{ kind | c_type }}{% endcall %}
+
+static const CsExecutionPlan plan = {
+    .rows = instructions,
+    .instruction_inputs = instruction_inputs,
+    .instruction_input_count = {{ layout.instruction_inputs | length }}u,
+    .node_oids = node_oids,
+    .node_oid_count = {{ layout.node_oids | length }}u,
+    .node_type_names = node_type_names,
+    .signal_names = signal_names,
+    .slot_types = slot_types,
+    .row_count = {{ layout.rows | length }}u,
+    .domain_rows = domain_rows,
+    .domains = domains,
+    .domain_count = {{ layout.domains | length }}u,
+    .config = config,
+    .config_count = {{ layout.config | length }}u,
+    .node_initial_state = node_initial_state,
+    .node_state_count = {{ layout.node_initial_state | length }}u,
+    .input_slots = input_slots,
+    .input_count = {{ layout.inputs | length }}u,
+    .output_slots = output_slots,
+    .output_count = {{ layout.outputs | length }}u,
+    .pool_size = {{ layout.signal_names | length }}u,
+};
+
+static CsCdcState cdc_state[{{ [1, layout.channels | length] | max }}];
+static CsCdcState pending_channels[{{ [1, layout.channels | length] | max }}];
+static CsValue fifo[{{ [1, layout.fifo_size] | max }}];
+
+static CsExecutionSession runtime = {
+    .plan = &plan,
+{% if layout.scalar_only %}
+    .scalar_pool = &scalar_storage,
+    .pending_scalar_pool = &pending_scalar_storage,
+{% else %}
+    .pool = pool,
+    .pending_pool = pending_pool,
+{% endif %}
+    .pending_channels = pending_channels,
+    .cdc = {
+        .descs = channels,
+        .states = cdc_state,
+        .channel_count = {{ layout.channels | length }}u,
+        .fifo = fifo,
+        .fifo_size = {{ layout.fifo_size }}u,
+        .pool = {% if layout.scalar_only %}NULL{% else %}pool{% endif %},
+        .slot_types = slot_types,
+        .pool_size = {% if layout.scalar_only %}0u{% else %}{{ layout.signal_names | length }}u{% endif %},
+        .domain_count = {{ layout.domains | length }}u,
+    },
+};
+
+bool {{ symbol }}_init(void) {
+    return cs_execution_session_init(&runtime);
+}
+
+void {{ symbol }}_reset(void) {
+    cs_execution_session_reset(&runtime);
+}
+
+bool {{ symbol }}_step_io(uint32_t domain, float dt, bool has_dt,
+                         const CsPortValue *inputs, uint32_t input_count,
+                         CsPortValue *outputs, uint32_t output_count) {
+    return cs_execution_session_step(&runtime, domain, dt, has_dt,
+                                     inputs, input_count, outputs, output_count);
+}
+
+uint32_t {{ symbol }}_tick(void) {
+    return runtime.tick;
+}
+
+CsTickFault {{ symbol }}_last_fault(void) {
+    return runtime.fault;
+}
+
+bool {{ symbol }}_read_signal(const char *name, float *value) {
+    return cs_execution_session_read_signal(&runtime, name, value);
+}
+
+bool {{ symbol }}_read_value(const char *name, CsValue *value) {
+    return cs_execution_session_read_value(&runtime, name, value);
+}
+
+bool {{ symbol }}_write_input(uint32_t slot, CsValue value) {
+    return cs_execution_session_set_input(&runtime, slot, value);
+}
+
+bool {{ symbol }}_apply_config(const CsConfigUpdate *updates, uint32_t count) {
+    return cs_execution_session_apply_config(&runtime, updates, count);
+}
+
+bool {{ symbol }}_get_config(uint32_t index, float *value) {
+    return cs_execution_session_get_config(&runtime, index, value);
+}
+
+const CsNodeOid *{{ symbol }}_node_oids(uint32_t *count) {
+    if (count != NULL) *count = {{ layout.node_oids | length }}u;
+    return node_oids;
+}
+
+uint32_t {{ symbol }}_node_count(void) {
+    return cs_execution_session_node_count(&runtime);
+}
+
+bool {{ symbol }}_node_info(uint32_t index, CsExecutionNodeInfo *info) {
+    return cs_execution_session_node_info(&runtime, index, info);
+}

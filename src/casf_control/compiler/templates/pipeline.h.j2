@@ -1,0 +1,36 @@
+/* Generated from the control model execution plan.
+ * Use the domain and port constants with step_io.
+ * Use read_signal and last_fault to inspect the running model.
+ */
+#ifndef {{ prefix }}_PIPELINE_H
+#define {{ prefix }}_PIPELINE_H
+
+#include "c_runtime/cs_runtime.h"
+
+#if CS_C_ARTIFACT_VERSION != {{ artifact_version }}u
+#error "Generated model requires a matching c_runtime"
+#endif
+
+{% for name, value in constants.items() %}
+#define {{ prefix }}_{{ name }} {{ value }}u
+{% endfor %}
+
+bool {{ symbol }}_init(void);
+void {{ symbol }}_reset(void);
+bool {{ symbol }}_step_io(uint32_t domain, float dt, bool has_dt,
+                         const CsPortValue *inputs, uint32_t input_count,
+                         CsPortValue *outputs, uint32_t output_count);
+
+uint32_t {{ symbol }}_tick(void);
+CsTickFault {{ symbol }}_last_fault(void);
+bool {{ symbol }}_read_signal(const char *name, float *value);
+bool {{ symbol }}_read_value(const char *name, CsValue *value);
+bool {{ symbol }}_write_input(uint32_t slot, CsValue value);
+/* Apply an entire batch between ticks. Use the generated CONFIG_* indices. */
+bool {{ symbol }}_apply_config(const CsConfigUpdate *updates, uint32_t count);
+bool {{ symbol }}_get_config(uint32_t index, float *value);
+const CsNodeOid *{{ symbol }}_node_oids(uint32_t *count);
+uint32_t {{ symbol }}_node_count(void);
+bool {{ symbol }}_node_info(uint32_t index, CsExecutionNodeInfo *info);
+
+#endif
