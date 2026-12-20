@@ -158,6 +158,17 @@ def _events(value: Any, label: str) -> tuple[str, ...]:
 
 
 def _expand_link_endpoint(value: object, label: str) -> tuple[str, ...]:
+    if isinstance(value, list):
+        if not value:
+            raise ValueError(f"{label} must not be empty")
+        endpoints = []
+        for index, endpoint in enumerate(value):
+            if not isinstance(endpoint, str) or not endpoint:
+                raise ValueError(f"{label}[{index}] must be a non-empty endpoint")
+            if ".[" in endpoint:
+                raise ValueError(f"{label}[{index}] cannot use grouped shorthand inside a list")
+            endpoints.append(endpoint)
+        return tuple(endpoints)
     if not isinstance(value, str) or not value:
         raise ValueError(f"{label} must be a non-empty endpoint")
     prefix, marker, group = value.partition(".[")

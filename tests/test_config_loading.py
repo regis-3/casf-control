@@ -45,6 +45,28 @@ class ConfigUpdate(ctypes.Structure):
 
 
 class ConfigLoadingTests(unittest.TestCase):
+    def test_links_accept_explicit_endpoint_groups(self):
+        spec = NodeSpec.from_dict({
+            "id": "grouped_links",
+            "in": {"yaw": "f32", "pitch": "f32"},
+            "out": {"yaw": "f32", "pitch": "f32"},
+            "links": [{
+                "from": ["in.yaw", "in.pitch"],
+                "to": ["out.yaw", "out.pitch"],
+            }],
+        })
+        self.assertEqual(
+            [(link.source, link.destination) for link in spec.links],
+            [("in.yaw", "out.yaw"), ("in.pitch", "out.pitch")],
+        )
+
+    def test_explicit_endpoint_groups_must_have_equal_sizes(self):
+        with self.assertRaisesRegex(ValueError, "same number"):
+            NodeSpec.from_dict({
+                "id": "bad_grouped_links",
+                "links": [{"from": ["in.yaw", "in.pitch"], "to": ["out.yaw"]}],
+            })
+
     def test_domain_activation_contract_is_validated(self):
         spec = NodeSpec.from_dict({
             "id": "activation_model",
