@@ -16,13 +16,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from .observation_protocol import ObservationEvent
+from .event_protocol import Event
 from .object_tree import ObjectReference
 
 
 _ID = re.compile(r"^[A-Za-z0-9_.-]+$")
 _MODES = {"summary", "metrics", "trace", "replay"}
-_KINDS = {"metric", "diagnostic", "event", "trace"}
+_KINDS = {"signal", "metric", "diagnostic", "event", "trace"}
 _DESTINATIONS = {"stream", "ring_buffer"}
 _PRIORITIES = {"fault", "command", "normal", "metrics"}
 _OVERFLOW = {"drop_low_priority", "stop_trace", "fault"}
@@ -97,7 +97,7 @@ class ObservationSubscription:
     rate_hz: float | None
     decimation: int
     trigger: Mapping[str, Any] | None
-    max_records_per_rule: int | None
+    max_records_per_subscription: int | None
     destination: str
     priority: str
     overflow: str
@@ -105,41 +105,43 @@ class ObservationSubscription:
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any], index: int) -> "ObservationSubscription":
         if not isinstance(raw, Mapping):
-            raise ValueError(f"rules[{index}] must be an object")
-        rule_id = _identifier(raw.get("id"), f"rules[{index}].id")
+            raise ValueError(f"subscriptions[{index}] must be an object")
+        subscription_id = _identifier(raw.get("id"), f"subscriptions[{index}].id")
+        if "select" in raw:
+            raise ValueError("select is not supported; use selectors")
         for field in ("aggregation", "window", "threshold", "burst_events"):
             if field in raw:
-                raise ValueError(f"rules[{index}].{field} is not supported; observations remain raw")
-        selectors_raw = raw.get("selectors", raw.get("select"))
+                raise ValueError(f"subscriptions[{index}].{field} is not supported; observations remain raw")
+        selectors_raw = raw.get("selectors")
         if isinstance(selectors_raw, str):
             selectors = (selectors_raw,)
         elif isinstance(selectors_raw, list) and selectors_raw:
-            selectors = tuple(_validate_selector(item, f"rules[{index}].selectors") for item in selectors_raw)
+            selectors = tuple(_validate_selector(item, f"subscriptions[{index}].selectors") for item in selectors_raw)
         else:
-            raise ValueError(f"rules[{index}].selectors must be a non-empty string list")
-        selectors = tuple(_validate_selector(item, f"rules[{index}].selectors") for item in selectors)
-        kind = _text(raw.get("kind", "metric"), f"rules[{index}].kind")
+            raise ValueError(f"subscriptions[{index}].selectors must be a non-empty string list")
+        selectors = tuple(_validate_selector(item, f"subscriptions[{index}].selectors") for item in selectors)
+        kind = _text(raw.get("kind", "signal"), f"subscriptions[{index}].kind")
         if kind not in _KINDS:
-            raise ValueError(f"rules[{index}].kind is unsupported")
-        rate_hz = None if raw.get("rate_hz") is None else _positive_float(raw["rate_hz"], f"rules[{index}].rate_hz")
-        decimation = _positive_int(raw.get("decimation", 1), f"rules[{index}].decimation")
+            raise ValueError(f"subscriptions[{index}].kind is unsupported")
+        rate_hz = None if raw.get("rate_hz") is None else _positive_float(raw["rate_hz"], f"subscriptions[{index}].rate_hz")
+        decimation = _positive_int(raw.get("decimation", 1), f"subscriptions[{index}].decimation")
         trigger = raw.get("trigger")
         if trigger is not None:
-            trigger = _validate_trigger(trigger, f"rules[{index}].trigger")
-        max_records = raw.get("max_records_per_rule")
-        max_records_per_rule = (None if max_records is None else
-                                _positive_int(max_records, f"rules[{index}].max_records_per_rule"))
-        destination = _text(raw.get("destination", "stream"), f"rules[{index}].destination")
+            trigger = _validate_trigger(trigger, f"subscriptions[{index}].trigger")
+        max_records = raw.get("max_records_per_subscription")
+        max_records_per_subscription = (None if max_records is None else
+                                        _positive_int(max_records, f"subscriptions[{index}].max_records_per_subscription"))
+        destination = _text(raw.get("destination", "stream"), f"subscriptions[{index}].destination")
         if destination not in _DESTINATIONS:
-            raise ValueError(f"rules[{index}].destination is unsupported")
-        priority = _text(raw.get("priority", "normal"), f"rules[{index}].priority")
+            raise ValueError(f"subscriptions[{index}].destination is unsupported")
+        priority = _text(raw.get("priority", "normal"), f"subscriptions[{index}].priority")
         if priority not in _PRIORITIES:
-            raise ValueError(f"rules[{index}].priority is unsupported")
-        overflow = _text(raw.get("overflow", "drop_low_priority"), f"rules[{index}].overflow")
+            raise ValueError(f"subscriptions[{index}].priority is unsupported")
+        overflow = _text(raw.get("overflow", "drop_low_priority"), f"subscriptions[{index}].overflow")
         if overflow not in _OVERFLOW:
-            raise ValueError(f"rules[{index}].overflow is unsupported")
-        return cls(rule_id, selectors, kind, rate_hz, decimation,
-                   dict(trigger) if trigger is not None else None, max_records_per_rule,
+            raise ValueError(f"subscriptions[{index}].overflow is unsupported")
+        return cls(subscription_id, selectors, kind, rate_hz, decimation,
+                   dict(trigger) if trigger is not None else None, max_records_per_subscription,
                    destination, priority, overflow)
 
 
@@ -147,12 +149,12 @@ class ObservationSubscription:
 class ObservationConfig:
     version: int
     id: str
-    artifact: str | None
+    pipeline: str | None
     mode: str
     max_buffer_bytes: int
     max_events: int
     max_event_rate: float
-    rules: tuple[ObservationSubscription, ...]
+    subscriptions: tuple[ObservationSubscription, ...]
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> "ObservationConfig":
@@ -161,9 +163,13 @@ class ObservationConfig:
         version = raw.get("version", 1)
         if type(version) is not int or version != 1:
             raise ValueError("unsupported observation configuration version")
-        profile_id = _identifier(raw.get("id"), "id")
-        artifact_raw = raw.get("artifact")
-        artifact = None if artifact_raw is None else _text(artifact_raw, "artifact")
+        config_id = _identifier(raw.get("id"), "id")
+        if "rules" in raw:
+            raise ValueError("rules is not supported; use subscriptions")
+        if "artifact" in raw:
+            raise ValueError("artifact is not supported; use pipeline")
+        pipeline_raw = raw.get("pipeline")
+        pipeline = None if pipeline_raw is None else _text(pipeline_raw, "pipeline")
         mode = _text(raw.get("mode", "summary"), "mode")
         if mode not in _MODES:
             raise ValueError("mode is unsupported")
@@ -175,16 +181,16 @@ class ObservationConfig:
         max_rate = limits.get("max_event_rate", 0)
         if type(max_rate) not in (int, float) or max_rate < 0:
             raise ValueError("limits.max_event_rate must be nonnegative")
-        rules_raw = raw.get("rules", [])
-        if not isinstance(rules_raw, list):
-            raise ValueError("rules must be a list")
-        rules = tuple(ObservationSubscription.from_mapping(item, index) for index, item in enumerate(rules_raw))
-        ids = [rule.id for rule in rules]
+        subscriptions_raw = raw.get("subscriptions", [])
+        if not isinstance(subscriptions_raw, list):
+            raise ValueError("subscriptions must be a list")
+        subscriptions = tuple(ObservationSubscription.from_mapping(item, index)
+                             for index, item in enumerate(subscriptions_raw))
+        ids = [subscription.id for subscription in subscriptions]
         if len(ids) != len(set(ids)):
-            raise ValueError("observation rule ids must be unique")
-        return cls(version, profile_id, artifact, mode, max_buffer, max_events,
-                   float(max_rate), rules)
-
+            raise ValueError("observation subscription ids must be unique")
+        return cls(version, config_id, pipeline, mode, max_buffer, max_events,
+                   float(max_rate), subscriptions)
 
 def load_observation_config(source: str | Path | Mapping[str, Any]) -> ObservationConfig:
     """Load and validate observation configuration without resolving selectors or transport."""
@@ -193,14 +199,6 @@ def load_observation_config(source: str | Path | Mapping[str, Any]) -> Observati
     else:
         raw = json.loads(Path(source).read_text(encoding="utf-8"))
     return ObservationConfig.from_mapping(raw)
-
-
-# Canonical naming is configuration/policy; retain profile aliases for compatibility.
-ObservationRule = ObservationSubscription
-ObservationProfile = ObservationConfig
-load_observation_profile = load_observation_config
-ObservationConfiguration = ObservationConfig
-load_observation_configuration = load_observation_config
 
 
 def _selector_matches(selector: str, signal: str, oid: object) -> bool:
@@ -316,23 +314,23 @@ class ObservationCollector:
     control execution.
     """
 
-    def __init__(self, config: ObservationConfig, *, artifact: Any | None = None,
+    def __init__(self, config: ObservationConfig, pipeline: Any | None = None, *,
                  declared_events: Iterable[str] | None = None) -> None:
         self.config = config
-        if artifact is not None and declared_events is not None:
-            raise ValueError("provide artifact or declared_events, not both")
-        if artifact is not None and config.artifact is not None:
-            artifact_id = getattr(artifact, "id", None)
-            if artifact_id != config.artifact:
+        if pipeline is not None and declared_events is not None:
+            raise ValueError("provide pipeline or declared_events, not both")
+        if pipeline is not None and config.pipeline is not None:
+            pipeline_id = getattr(pipeline, "id", None)
+            if pipeline_id != config.pipeline:
                 raise ValueError(
-                    f"observation configuration targets artifact {config.artifact!r}, "
-                    f"got {artifact_id!r}"
+                    f"observation configuration targets pipeline {config.pipeline!r}, "
+                    f"got {pipeline_id!r}"
                 )
-        if artifact is not None:
-            declared_events = getattr(artifact, "events", ())
+        if pipeline is not None:
+            declared_events = getattr(pipeline, "events", ())
         event_triggers = {
             subscription.trigger["name"]
-            for subscription in config.rules
+            for subscription in config.subscriptions
             if subscription.trigger is not None and subscription.trigger["kind"] == "event"
         }
         if event_triggers and declared_events is None:
@@ -345,7 +343,7 @@ class ObservationCollector:
             raise ValueError(f"observation references undeclared events: {sorted(unknown_events)}")
         event_selectors = {
             selector[6:]
-            for subscription in config.rules
+            for subscription in config.subscriptions
             for selector in subscription.selectors
             if selector.startswith("event:")
         }
@@ -359,12 +357,12 @@ class ObservationCollector:
             raise ValueError(
                 f"observation references no declared events for selectors: {unmatched_selectors}"
             )
-        self._seen = {subscription.id: 0 for subscription in config.rules}
-        self._last_sample_time: dict[str, float | None] = {subscription.id: None for subscription in config.rules}
+        self._seen = {subscription.id: 0 for subscription in config.subscriptions}
+        self._last_sample_time: dict[str, float | None] = {subscription.id: None for subscription in config.subscriptions}
         self._last_global_sample_time: float | None = None
         self._protocol_sequence = 0
         self._burst_remaining: dict[str, int | None] = {
-            subscription.id: subscription.max_records_per_rule for subscription in config.rules
+            subscription.id: subscription.max_records_per_subscription for subscription in config.subscriptions
         }
         self.buffer = ObservationBuffer(max_events=config.max_events,
                                         max_buffer_bytes=config.max_buffer_bytes)
@@ -424,7 +422,7 @@ class ObservationCollector:
                 raise ValueError("event timestamp moved backwards for max_event_rate")
             global_sample_eligible = (self._last_global_sample_time is None or
                                       timestamp - self._last_global_sample_time >= 1.0 / self.config.max_event_rate)
-        for subscription in self.config.rules:
+        for subscription in self.config.subscriptions:
             if self._burst_remaining[subscription.id] == 0:
                 continue
             self._seen[subscription.id] += 1
@@ -436,11 +434,11 @@ class ObservationCollector:
             if subscription.rate_hz is not None:
                 if (type(event.get("timestamp")) not in (int, float) or
                         not math.isfinite(float(event["timestamp"]))):
-                    raise ValueError(f"event timestamp is required for rate_hz rule '{subscription.id}'")
+                    raise ValueError(f"event timestamp is required for rate_hz subscription '{subscription.id}'")
                 timestamp = float(event["timestamp"])
                 previous = self._last_sample_time[subscription.id]
                 if previous is not None and timestamp < previous:
-                    raise ValueError(f"event timestamp moved backwards for rule '{subscription.id}'")
+                    raise ValueError(f"event timestamp moved backwards for subscription '{subscription.id}'")
                 sample_eligible = previous is None or timestamp - previous >= 1.0 / subscription.rate_hz
             for signal, value, oid in observations:
                 for selector in subscription.selectors:
@@ -457,7 +455,7 @@ class ObservationCollector:
                         sample_eligible = False
                     accepted = self.buffer.append({
                         "kind": subscription.kind,
-                        "rule": subscription.id,
+                        "subscription": subscription.id,
                         "signal": signal,
                         "value": value,
                         "tick": event.get("tick"),
@@ -477,31 +475,34 @@ class ObservationCollector:
         """Return at most a bounded batch for an external sink."""
         return self.buffer.drain(max_records)
 
-    def drain_protocol(self, max_records: int | None = None,
-                       *, source_prefix: str = "pipeline") -> list[ObservationEvent]:
-        """Drain records as transport-neutral observation protocol events."""
+    def drain_events(self, max_records: int | None = None,
+                     *, source_prefix: str = "pipeline") -> list[Event]:
+        """Drain records as transport-neutral events."""
         prefix = ObjectReference(source_prefix).path
         protocol_events = []
         for record in self.drain(max_records):
             self._protocol_sequence += 1
             signal = str(record["signal"])
-            source_path = f"{prefix}.{signal.replace(':', '.')}"
+            source_path = prefix if record["kind"] == "event" else f"{prefix}.{signal.replace(':', '.')}"
             timestamp = record["timestamp"]
             if type(timestamp) not in (int, float) or not math.isfinite(float(timestamp)):
                 timestamp = 0.0
             sequence = record["sequence"]
             if type(sequence) is not int or sequence < 0:
                 sequence = 0
-            metadata = {key: record[key] for key in ("rule", "tick", "dt", "attempt_id")
+            metadata = {key: record[key] for key in ("subscription", "tick", "dt", "attempt_id")
                         if record.get(key) is not None}
-            protocol_events.append(ObservationEvent(
-                event_id=f"{self.config.id}:{self._protocol_sequence}",
+            kind = record["kind"]
+            event_type = "functional.event" if kind == "event" else f"{kind}.sample"
+            payload = record["value"]
+            if kind == "event":
+                payload = {"name": record.get("event_name"), "value": payload}
+            protocol_events.append(Event(
+                type=event_type,
                 source=ObjectReference(source_path),
-                kind=record["kind"],
-                value=record["value"],
+                payload=payload,
                 timestamp=float(timestamp),
                 sequence=sequence,
                 metadata=metadata,
-                event_name=record.get("event_name"),
             ))
         return protocol_events

@@ -71,6 +71,18 @@ system-level registry на STM32. В останньому випадку entries
 статично чи compile-time, а кількість children, розмір payload, частоту
 subscription і час операції обмежувати ресурсами deployment.
 
+## Джерело події
+
+`Event.source` посилається на вже існуючий об’єкт цього дерева. Event не
+створює окрему адресу і не додає ще одну ієрархію. Наприклад, сигнал
+`application.gyro_control.yaw_pipeline.rate` може бути джерелом події
+`signal.sample`, а змонтований об’єкт `hardware.imu0.status` — джерелом
+`diagnostic.sample`.
+
+`Event.type` описує семантику повідомлення, а не тип об’єкта дерева:
+`signal.sample` і `metric.sample` — це event types, тоді як `PID`, `IMU` або
+`device` — object types у descriptor-ах.
+
 Це поки контракт і test stub, а не реалізація цих backend-ів. Набір реальних
 operations не фіксуємо, доки не стане зрозуміло, які саме object queries та
 commands потрібні control-agent і visualization.

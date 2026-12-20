@@ -138,15 +138,30 @@ typedef struct {
     const char *signal;
 } CsTickFault;
 
+typedef enum {
+	CS_EXECUTION_EVENT_NODE_STEP = 1,
+	CS_EXECUTION_EVENT_CDC_READ = 2,
+	CS_EXECUTION_EVENT_CDC_WRITE = 3,
+	CS_EXECUTION_EVENT_TICK_COMMITTED = 4,
+	CS_EXECUTION_EVENT_TICK_FAILED = 5,
+	CS_EXECUTION_EVENT_FUNCTIONAL = 6,
+	CS_EXECUTION_EVENT_DIAGNOSTIC = 7,
+} CsExecutionEventKind;
+
 typedef struct {
+	CsExecutionEventKind kind;
     uint32_t tick;
     uint32_t domain;
     uint32_t instruction;
     float dt;
     CsValue output;
-} CsNodeStepEvent;
+} CsExecutionEvent;
 
-typedef void (*CsNodeStepObserver)(const CsNodeStepEvent *event, void *context);
+/* The listener runs on the execution path. It must not allocate, block, call
+ * transport, or mutate the execution session. A node_step event is delivered
+ * immediately after the node output is validated, before a later instruction
+ * may reuse the physical slot. */
+typedef void (*CsExecutionEventListener)(const CsExecutionEvent *event, void *context);
 
 typedef struct {
     const CsExecutionPlan *plan;
@@ -160,8 +175,8 @@ typedef struct {
     bool enabled;
     uint32_t tick;
     CsTickFault fault;
-    CsNodeStepObserver node_step_observer;
-    void *node_step_observer_context;
+	CsExecutionEventListener event_listener;
+	void *event_listener_context;
 } CsExecutionSession;
 
 bool cs_execution_session_validate(const CsExecutionSession *session);

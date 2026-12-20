@@ -68,10 +68,11 @@ static size_t read_schema(const char *path, uint8_t *data, size_t capacity) {
 }
 
 static uint32_t observed_events;
-static CsNodeStepEvent last_event;
+static CsExecutionEvent last_event;
 
-static void observe_node_step(const CsNodeStepEvent *event, void *context) {
+static void listen_execution_event(const CsExecutionEvent *event, void *context) {
     (void)context;
+    assert(event->kind == CS_EXECUTION_EVENT_NODE_STEP);
     observed_events++;
     last_event = *event;
 }
@@ -150,9 +151,9 @@ int main(int argc, char **argv) {
     bool nonnegative = false;
     assert(cs_execution_session_config_info(&session.execution, 5, &config_name, &config_value, &nonnegative));
     assert(config_name && strstr(config_name, "gain.k") && config_value == 2.0f && !nonnegative);
-    session.execution.node_step_observer = observe_node_step;
+    session.execution.event_listener = listen_execution_event;
     check_steps(&session);
-    assert(observed_events == 8u);
+    assert(observed_events == 9u);
     assert(last_event.tick == 4u && last_event.domain == 0u && last_event.dt == 0.5f);
     const CsConfigUpdate update = {.index = 5, .value = 3.0f};
     assert(cs_execution_session_apply_config(&session.execution, &update, 1));

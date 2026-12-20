@@ -44,11 +44,11 @@ Liveness reuse залишається майбутнім opt-in backend-ом д�
 фізичного slot reuse. Тому для кожного artifact потрібні два класи сигналів:
 
 - `resident` — inputs, outputs, state boundaries і сигнали активного
-  observability profile; вони доступні після committed tick;
+  observability configuration; вони доступні після committed tick;
 - `transient` — проміжні значення, які живуть тільки до останнього споживача
   в execution table.
 
-Якщо profile запитує transient signal, executor має зберегти його у trace
+Якщо configuration запитує transient signal, executor має зберегти його у trace
 snapshot під час tick-а. Це окреме місце зберігання, а не причина залишати весь
 execution graph у двох повних pools.
 

@@ -476,6 +476,22 @@ bool cs_execution_session_step(CsExecutionSession *session, uint32_t domain, flo
     bool has_row = next_tick_row(session, domain, &cursor, &row);
     while (has_row && row.kind != CS_TICK_ROW_CDC_WRITE) {
         if (!execute_row(session, &pending, row, dt)) return false;
+        if (session->event_listener != NULL &&
+            (row.kind == CS_TICK_ROW_NODE || row.kind == CS_TICK_ROW_DELAY_STORE)) {
+            const CsInstruction *instruction = &plan->rows[row.index];
+            CsValue output = {0};
+            if (!storage_get(session, true, instruction->output, &output))
+                return fail(session, CS_TICK_INVALID_OUTPUT, instruction->path, instruction->output);
+            const CsExecutionEvent event = {
+                .kind = CS_EXECUTION_EVENT_NODE_STEP,
+                .tick = session->tick + 1u,
+                .domain = domain,
+                .instruction = row.index,
+                .dt = dt,
+                .output = output,
+            };
+            session->event_listener(&event, session->event_listener_context);
+        }
         has_row = next_tick_row(session, domain, &cursor, &row);
     }
     for (uint32_t i = 0; i < output_count; ++i) {
@@ -511,22 +527,6 @@ bool cs_execution_session_step(CsExecutionSession *session, uint32_t domain, flo
     }
     if (channel_bytes) memcpy(session->cdc.states, pending.states, channel_bytes);
     ++session->tick;
-    if (session->node_step_observer != NULL) {
-        for (uint32_t index = 0; index < clock->row_count; ++index) {
-            const uint32_t instruction_index = plan->domain_rows[clock->row_offset + index];
-            const CsInstruction *instruction = &plan->rows[instruction_index];
-            CsValue output_value = {0};
-            if (!storage_get(session, false, instruction->output, &output_value)) return false;
-            const CsNodeStepEvent event = {
-                .tick = session->tick,
-                .domain = domain,
-                .instruction = instruction_index,
-                .dt = dt,
-                .output = output_value,
-            };
-            session->node_step_observer(&event, session->node_step_observer_context);
-        }
-    }
     for (uint32_t i = 0; i < output_count; ++i) {
         if (!storage_get(session, false, outputs[i].slot, &outputs[i].value)) return false;
     }

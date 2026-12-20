@@ -6,24 +6,29 @@ Signal є лише значенням. Для діагностики та replay
 
 ## Event envelope
 
-Кожна подія має спільний заголовок:
+Кожна подія має спільний нейтральний envelope:
 
 ```text
-event_id       — монотонний ідентифікатор події у джерелі
-tick_id        — ідентифікатор control tick-а
-sequence       — порядок події всередині tick-а
-timestamp      — monotonic timestamp або timestamp pair
-dt             — фактичний dt домену
-artifact_id    — ідентифікатор execution artifact
-schema_version — версія функціональної схеми
-source_oid     — OID пристрою/сервісу
-node_oid       — OID виконаного вузла
-event_kind     — node_step, cdc_read, cdc_write, command, fault, ...
-event_name     — optional declared functional event name used by observation triggers
-status         — success/fault/skipped
+type      — семантика події: signal.sample, metric.sample, functional.event, ...
+source    — logical OID/path джерела
+payload   — дані події; форма залежить від type
+timestamp — monotonic timestamp або timestamp pair
+sequence  — порядок події у потоці
+metadata  — optional службові поля: tick, dt, subscription, attempt_id
 ```
 
-Значення події є typed payload, а не довільний текстовий log.
+`type`, `source` і `payload` є базовим інтерфейсом. `timestamp`, `sequence` та
+`metadata` потрібні для ordering, replay і діагностики, але не змінюють семантику
+payload. Значення події є typed payload, а не довільний текстовий log.
+
+У configuration поле subscription `kind` описує, що саме збирати. Після drain
+воно розгортається в event `type`: `signal` → `signal.sample`, `metric` →
+`metric.sample`, `event` → `functional.event`. Це різні рівні одного контракту,
+а не дві паралельні системи типів.
+
+Для `functional.event` `source` залишається адресою об’єкта, який опублікував
+подію. Ім’я на кшталт `sample.ready` є частиною payload і не створює нового
+вузла в object tree.
 
 Після selection/decimation observation records проходять через bounded buffer. Його
 ліміти задаються `max_events` та `max_buffer_bytes`; це обмеження observation
@@ -85,7 +90,7 @@ Execution table зберігає стабільні logical signal/node OID; sto
 - `trace` — allowlist node/signal events, зазвичай burst або trigger-only;
 - `replay` — повний event stream лише під час короткої діагностичної сесії.
 
-Для штатного потоку використовуються binary frames і dictionary artifact-а:
+Для штатного потоку використовуються binary frames і dictionary pipeline:
 імена/OID не повторюються в кожній події, а передаються як компактні індекси.
 Timestamp може бути delta від попереднього tick-а.
 
@@ -105,22 +110,22 @@ catalog і визначаються на device/runtime boundary.
 ## Observation configuration
 
 Event collection повністю задається `ObservationConfig`, а не умовами,
-зашитими в operator code. Config може містити subscriptions/rules і
+зашитими в operator code. Config може містити subscriptions і
 змінюватися окремою командою observation/control. Названі debug policies є
 лише готовими presets, які розгортаються у цю config.
 
 Event trigger не оголошує нову подію. Його `name` має посилатися на event,
 заздалегідь оголошений у Pipeline event catalog. Runtime binding
 відхиляє observation configuration, якщо така подія відсутня в catalog.
-Якщо config містить `artifact`, його ідентифікатор також має збігатися з
-ідентифікатором artifact під час binding.
+Якщо config містить `pipeline`, його ідентифікатор також має збігатися з
+ідентифікатором pipeline під час binding.
 
 ```text
 mode: summary | metrics | trace | replay
 subscriptions: [signal/node OID або bounded glob]
 decimation та optional `rate_hz` за timestamp execution event
 trigger: condition, start, stop
-`max_records_per_rule`: bounded record capacity для одного rule
+`max_records_per_subscription`: bounded record capacity для однієї subscription
 priority: fault > command > metrics
 overflow: drop_low_priority | stop_trace | fault
 destination: stream | ring_buffer
@@ -134,14 +139,14 @@ destination: stream | ring_buffer
 не змінює functional schema, execution order чи control parameters — він лише
 визначає, які execution events materialize-яться та передаються назовні.
 
-`decimation` рахує node-step events. `rate_hz` є per-rule upper bound, а
+`decimation` рахує node-step events. `rate_hz` є per-subscription upper bound, а
 `max_event_rate` — global upper bound для emitted
 observations за monotonic event timestamp; він не створює timer і не запускає
 окремий потік. Якщо timestamp відсутній або рухається назад, collector
 відхиляє event.
 
-`max_records_per_rule` обмежує кількість прийнятих sink-ом records для конкретного
-rule. Після досягнення ліміту rule мовчки перестає materialize-ити нові
+`max_records_per_subscription` обмежує кількість прийнятих sink-ом records для
+конкретної subscription. Після досягнення ліміту subscription мовчки перестає materialize-ити нові
 observations; новий збір потребує нової configuration/collector instance.
 
 Execution callback лише додає records у bounded buffer. Зовнішній transport або
@@ -152,7 +157,7 @@ Collector не викликає transport, файл або socket усереди
 
 Observation configuration не має права неявно резервувати необмежену RAM. У
 configuration або
-artifact capabilities задається бюджет:
+pipeline capabilities задається бюджет:
 
 ```text
 max_buffer_bytes

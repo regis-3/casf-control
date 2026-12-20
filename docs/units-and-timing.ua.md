@@ -18,7 +18,7 @@
 }
 ```
 
-Одиниця є metadata сигналу, а не частиною runtime value. Observation може
+Одиниця є metadata сигналу, а не частиною runtime value. Event може
 додавати unit до descriptor-а або event record, але не повинна пакувати його в
 кожне числове значення.
 

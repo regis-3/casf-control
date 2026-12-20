@@ -20,7 +20,7 @@ from .runtime.nodes import CsNode, Node, Pipeline
 from .object_tree import (ObjectDescriptor, ObjectProvider, ObjectReference, ObjectTree,
                           StaticObjectProvider)
 from .control_protocol import ControlRequest, ControlResponse
-from .observation_protocol import ObservationEvent
+from .event_protocol import Event
 from .operators import (PD, PI, PID, TruncateI32, Absolute, Adder, ArcCosine, ArcSine, ArcTangent,
                         BooleanAnd, BooleanNot, BooleanOr, Equal, GreaterThan,
                         GreaterThanOrEqual,
@@ -35,10 +35,9 @@ from .graph.partition import slice_domain, slice_unit
 from .graph.planning import build_tick_dag, compile_pipeline
 from .graph.resolver import resolve_pipeline
 from .serialization.serialization import deserialize_model, save_model, serialize_model
-from .observation import (ObservationBuffer, ObservationCollector, ObservationConfig, ObservationConfiguration,
-                          ObservationOverflowError, ObservationProfile, ObservationRule,
-                          ObservationSubscription, load_observation_config,
-                          load_observation_configuration, load_observation_profile)
+from .observation import (ObservationBuffer, ObservationCollector, ObservationConfig,
+                          ObservationOverflowError, ObservationSubscription,
+                          load_observation_config)
 
 __all__ = [
     "PID",
@@ -118,7 +117,7 @@ __all__ = [
     "StaticObjectProvider",
     "ControlRequest",
     "ControlResponse",
-    "ObservationEvent",
+    "Event",
     "build_pipeline",
     "build_tick_dag",
     "compile_pipeline",
@@ -134,15 +133,10 @@ __all__ = [
     "serialize_model",
     "slice_domain",
     "slice_unit",
-    "ObservationProfile",
-    "ObservationRule",
     "ObservationConfig",
-    "ObservationConfiguration",
     "ObservationCollector",
     "ObservationBuffer",
     "ObservationOverflowError",
     "ObservationSubscription",
     "load_observation_config",
-    "load_observation_configuration",
-    "load_observation_profile",
 ]
