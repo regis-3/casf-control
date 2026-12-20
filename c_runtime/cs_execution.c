@@ -258,6 +258,10 @@ bool cs_execution_session_validate(const CsExecutionSession *pipeline) {
         const CsInstruction *r = &p->rows[i];
         if (!r->node || !r->node->type || r->output >= p->pool_size) return false;
         const CsNodeType *type = r->node->type;
+        const bool has_state_size = type->state_size != NULL;
+        const bool has_state_save = type->state_save != NULL;
+        const bool has_state_load = type->state_load != NULL;
+        if (has_state_size != has_state_save || has_state_size != has_state_load) return false;
         if (!type->step || r->input_count > CS_MAX_NODE_INPUTS ||
             !within(r->input_offset, r->input_count, p->instruction_input_count) ||
             r->input_count != type->input_count) return false;

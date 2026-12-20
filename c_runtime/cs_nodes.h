@@ -17,6 +17,13 @@
 
 typedef struct CsNode CsNode;
 
+/* Optional caller-owned state serialization. A stateless node leaves all
+ * callbacks NULL. Stateful nodes must expose all three callbacks together;
+ * callbacks must not allocate or retain the supplied buffer. */
+typedef uint32_t (*CsNodeStateSize)(const CsNode *node);
+typedef bool (*CsNodeStateSave)(const CsNode *node, void *buffer, uint32_t size);
+typedef bool (*CsNodeStateLoad)(CsNode *node, const void *buffer, uint32_t size);
+
 typedef struct {
     CsValueType sample_type; /* EMPTY permits any shared input/output type. */
     uint32_t input_count;
@@ -25,6 +32,9 @@ typedef struct {
     CsValue (*previous_output)(const CsNode *node); /* Publishes a delay before evaluation. */
     const CsValueType *input_types; /* Optional per-input contracts. */
     CsValueType output_type; /* Optional output contract, independent of sample_type. */
+    CsNodeStateSize state_size;
+    CsNodeStateSave state_save;
+    CsNodeStateLoad state_load;
 } CsNodeType;
 
 struct CsNode {
