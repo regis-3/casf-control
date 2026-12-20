@@ -37,6 +37,7 @@ def expanded_graph(model: Pipeline | ResolvedPipeline) -> dict[str, Any]:
             "domain": node.domain, "unit": node.unit,
             "state": None if composite else deepcopy(node.snapshot()),
             "state_init": initial, "params": params,
+            "mutable_parameters": list(node.runtime_parameter_names),
         }
         if node.labels:
             entry["labels"] = list(node.labels)
@@ -77,6 +78,48 @@ def expanded_graph(model: Pipeline | ResolvedPipeline) -> dict[str, Any]:
     if resolved.resolution_error is not None:
         result["resolution_error"] = resolved.resolution_error
     return result
+
+
+def export_model_descriptor(model: Pipeline | ResolvedPipeline) -> dict[str, Any]:
+    """Export the actual functional model in a neutral viewer-oriented shape."""
+
+    graph = expanded_graph(model)
+    pipeline = graph["nodes"][0] if graph["nodes"] else {"path": "pipeline"}
+    signals: dict[str, dict[str, Any]] = {}
+    parameters: list[dict[str, Any]] = []
+    for node in graph["nodes"]:
+        path = node["path"]
+        for port, value_type in node["input_types"].items():
+            signals.setdefault(f"{path}.{port}", {
+                "oid": f"{path}.{port}", "value_type": value_type, "direction": "input",
+            })
+        for port, value_type in node["output_types"].items():
+            signals.setdefault(f"{path}.{port}", {
+                "oid": f"{path}.{port}", "value_type": value_type, "direction": "output",
+            })
+        for name, value in (node["params"] or {}).items():
+            parameters.append({
+                "oid": f"{path}.{name}",
+                "value": value,
+                "mutable": name in node["mutable_parameters"],
+            })
+    return {
+        "pipeline_id": pipeline["path"],
+        "revision": "authored",
+        "nodes": [
+            {
+                "oid": node["path"],
+                "kind": node["kind"],
+                "inputs": [f"{node['path']}.{port}" for port in node["inputs"]],
+                "outputs": [f"{node['path']}.{port}" for port in node["outputs"]],
+            }
+            for node in graph["nodes"]
+        ],
+        "signals": list(signals.values()),
+        "parameters": parameters,
+        "links": graph["links"],
+        "domains": graph["domains"],
+    }
 
 
 def operator_config(node: Node) -> tuple[dict[str, Any], dict[str, Any]]:

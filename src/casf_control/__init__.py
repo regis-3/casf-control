@@ -9,7 +9,7 @@ from .compiler.node_schema import encode_sample, export_manifest, export_node_sc
 from .compiler.capabilities import validate_artifact_capabilities
 from .runtime.execution import ExecutionSession
 from .operators.expression import Expression
-from .graph.export import expanded_graph
+from .graph.export import expanded_graph, export_model_descriptor
 from .serialization.loader import load_pipeline
 from .models import BoundaryCdc, CdcSpec, Link, NodeSpec, StructType
 from .models.execution import ExecutionTable, Instruction, TickDag
@@ -124,7 +124,7 @@ __all__ = [
     "deserialize_model",
     "encode_sample",
     "validate_artifact_capabilities",
-    "expanded_graph",
+    "expanded_graph", "export_model_descriptor",
     "export_node_schema",
     "export_manifest",
     "load_pipeline",
